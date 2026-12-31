@@ -11,6 +11,10 @@ export interface QuickDemoPanelRenderOptions {
   canRunDemo: boolean;
   geminiKeyConfigured: boolean | null;
   globalNotice: StudioErrorNotice | null;
+  statusBanner?: {
+    kind: 'info' | 'success' | 'error';
+    message: string;
+  } | null;
 }
 
 function escapeHtml(raw: string): string {
@@ -24,7 +28,7 @@ function escapeHtml(raw: string): string {
 
 function formatDuration(ms: number | null): string {
   if (ms === null || ms < 0) return '';
-  if (ms < 1000) return `${ms} ms`;
+  if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
@@ -52,155 +56,148 @@ function renderGlobalNotice(notice: StudioErrorNotice | null): string {
       ? 'warn'
       : 'error';
   return `
-    <div class="resilience-banner is-${toneClass}" id="studio-resilience-banner" role="alert">
-      <div class="resilience-banner-body">
-        <div class="resilience-banner-head">
-          <span class="metric-pill ${toneClass === 'warn' ? 'warn' : 'critical'}">${escapeHtml(notice.kind.toUpperCase())}</span>
-          <strong>${escapeHtml(notice.title)}</strong>
-          ${
-            notice.sourceStage
-              ? `<span class="mono resilience-stage-chip">Stage: ${escapeHtml(notice.sourceStage)}</span>`
-              : ''
-          }
-        </div>
-        <p class="resilience-banner-msg">${escapeHtml(notice.message)}</p>
-        <p class="resilience-banner-tip">${escapeHtml(notice.suggestion)}</p>
+    <div class="stage-status-alert is-${toneClass}" id="studio-resilience-banner" role="alert">
+      <div class="stage-status-alert-copy">
+        <span class="metric-pill ${toneClass === 'warn' ? 'warn' : 'critical'}">${escapeHtml(notice.kind.toUpperCase())}</span>
+        <strong>${escapeHtml(notice.title)}</strong>
+        <span class="stage-status-sep" aria-hidden="true">·</span>
+        <span class="stage-status-detail">${escapeHtml(notice.message)} ${escapeHtml(notice.suggestion)}</span>
       </div>
-      <div class="resilience-banner-actions">
+      <div class="stage-status-actions">
         ${
           notice.retryable
-            ? `<button type="button" class="btn btn-sm btn-accent" id="retry-demo-notice-btn">Retry Demo</button>`
+            ? `<button type="button" class="btn btn-sm btn-accent" id="retry-demo-notice-btn">Retry</button>`
             : ''
         }
-        <button type="button" class="btn btn-sm" id="dismiss-resilience-btn" aria-label="Dismiss error banner">Dismiss</button>
+        <button type="button" class="btn btn-sm" id="dismiss-resilience-btn" aria-label="Dismiss alert">Dismiss</button>
       </div>
     </div>
   `;
 }
 
+/**
+ * Renders the compact 1-line status/progress bar integrated directly above the
+ * Before/After split stage. Collapses cleanly to an empty string when idle with
+ * no active notices so the target websites sit immediately below the slim toolbar.
+ */
 export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): string {
-  const { demo, activeTargetTitle, selectedPersonaLabel, canRunDemo, geminiKeyConfigured } = opts;
-  const running = demo.phase === 'running';
-
-  const statusPillHtml = (() => {
-    switch (demo.phase) {
-      case 'running':
-        return `<span class="metric-pill focus persona-pulse">Executing Closed-Loop Pipeline…</span>`;
-      case 'completed':
-        return `<span class="metric-pill clean">CLOSED-LOOP PASS · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
-      case 'error':
-        return `<span class="metric-pill critical">Halted · Graceful Recovery</span>`;
-      case 'cancelled':
-        return `<span class="metric-pill warn">Stopped</span>`;
-      default:
-        return `<span class="metric-pill focus">1-Click Judge Experience · &lt;20s Proof</span>`;
-    }
-  })();
-
-  const keyConfigWarningHtml =
-    geminiKeyConfigured === false
-      ? `<div class="resilience-banner is-warn" role="status">
-          <div class="resilience-banner-body">
-            <div class="resilience-banner-head">
-              <span class="metric-pill warn">LOCAL PROBE MODE</span>
-              <strong>GEMINI_API_KEY is not configured on the backend</strong>
-            </div>
-            <p class="resilience-banner-tip">
-              Deterministic DOM Physics probing, focus simulation, and viewport toggles work offline. Set <code>GEMINI_API_KEY</code> on the server to activate Gemini Decision-2, Persona Agents, TTS Proof, and Surgical Remediation.
-            </p>
-          </div>
-        </div>`
-      : '';
-
+  const { demo, geminiKeyConfigured, statusBanner } = opts;
   const activeErrorNotice = demo.errorNotice ?? opts.globalNotice;
+  const showProgressBar = demo.phase !== 'idle';
+  const showKeyNotice = geminiKeyConfigured === false;
+  const showBanner = Boolean(statusBanner && statusBanner.message.trim());
 
-  const stagesHtml = demo.stages
-    .map(
-      (s) => `
-        <li class="demo-stage-chip is-${s.status}" data-demo-stage="${s.id}">
-          <div class="demo-stage-top">
-            <span class="demo-stage-icon mono" aria-hidden="true">${stageIcon(s.status)}</span>
-            <span class="demo-stage-name">${escapeHtml(s.shortLabel)}</span>
-            <span class="demo-stage-time mono">${escapeHtml(
-              s.elapsedMs !== null ? formatDuration(s.elapsedMs) : s.modelTag
-            )}</span>
+  if (!showProgressBar && !activeErrorNotice && !showKeyNotice && !showBanner) {
+    return '';
+  }
+
+  const activeStage = demo.stages.find((s) => s.id === demo.activeStageId) ?? null;
+  const completedCount = demo.stages.filter(
+    (s) => s.status === 'done' || s.status === 'warning'
+  ).length;
+
+  const progressBarHtml = showProgressBar
+    ? (() => {
+        const stagesHtml = demo.stages
+          .map(
+            (s) => `
+              <li
+                class="stage-step-pill is-${s.status}"
+                data-demo-stage="${s.id}"
+                title="${escapeHtml(s.label)}${s.detail ? ` — ${escapeHtml(s.detail)}` : ''}"
+              >
+                <span class="stage-step-icon mono" aria-hidden="true">${stageIcon(s.status)}</span>
+                <span class="stage-step-name">${escapeHtml(s.shortLabel)}</span>
+                ${
+                  s.elapsedMs !== null
+                    ? `<span class="stage-step-time mono">${escapeHtml(formatDuration(s.elapsedMs))}</span>`
+                    : ''
+                }
+              </li>`
+          )
+          .join('');
+
+        let leadBadge = '';
+        let summaryText = '';
+        if (demo.phase === 'running') {
+          leadBadge = `<span class="metric-pill focus persona-pulse">Running ${Math.min(completedCount + 1, demo.stages.length)}/${demo.stages.length}</span>`;
+          summaryText = activeStage?.detail ?? activeStage?.label ?? 'Simulating…';
+        } else if (demo.phase === 'completed') {
+          leadBadge = `<span class="metric-pill clean">Fixed &amp; Verified · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
+          summaryText = demo.proofHeadline ?? 'All checks verified.';
+        } else if (demo.phase === 'error') {
+          leadBadge = `<span class="metric-pill critical">Halted</span>`;
+          summaryText = demo.errorNotice?.title ?? 'Simulation halted.';
+        } else if (demo.phase === 'cancelled') {
+          leadBadge = `<span class="metric-pill warn">Stopped</span>`;
+          summaryText = 'Simulation cancelled.';
+        }
+
+        const rightActionsHtml =
+          demo.phase === 'completed'
+            ? `
+              <div class="stage-status-actions">
+                <button type="button" class="btn btn-sm btn-accent" id="demo-jump-diff-btn">Code Diff</button>
+                <button type="button" class="btn btn-sm" id="demo-hear-ab-btn">▶ Hear Audio</button>
+              </div>`
+            : demo.phase === 'running'
+              ? `
+                <div class="stage-status-actions">
+                  <button type="button" class="btn btn-sm btn-danger" id="stop-full-demo-inline-btn">Stop</button>
+                </div>`
+              : '';
+
+        return `
+          <div class="stage-status-bar is-${demo.phase}" role="status" aria-live="polite">
+            <div class="stage-status-lead">
+              ${leadBadge}
+              <span class="stage-status-summary" title="${escapeHtml(summaryText)}">${escapeHtml(summaryText)}</span>
+            </div>
+            <ol class="stage-step-track" aria-label="Simulation progress">
+              ${stagesHtml}
+            </ol>
+            ${rightActionsHtml}
           </div>
-          <div class="demo-stage-detail">${escapeHtml(s.detail ?? s.label)}</div>
-        </li>`
-    )
-    .join('');
+        `;
+      })()
+    : '';
 
-  const completionProofHtml =
-    demo.phase === 'completed'
+  const keyNoticeHtml = showKeyNotice
+    ? `
+      <div class="stage-status-alert is-warn" role="status">
+        <div class="stage-status-alert-copy">
+          <span class="metric-pill warn">LOCAL PROBE MODE</span>
+          <span class="stage-status-detail">
+            Set <code>GEMINI_API_KEY</code> on the server to enable AI persona simulation, audio, and code fixes.
+          </span>
+        </div>
+      </div>`
+    : '';
+
+  const bannerHtml =
+    showBanner && statusBanner
       ? `
-        <div class="demo-complete-strip" role="status">
-          <div class="demo-complete-copy">
-            <span class="metric-pill clean">VERIFIED BEFORE → AFTER</span>
-            <strong>${escapeHtml(demo.proofHeadline ?? 'Closed-loop remediation completed.')}</strong>
-            ${
-              demo.summaryMetrics.modelUsed
-                ? `<span class="mono demo-complete-model">Patched by ${escapeHtml(demo.summaryMetrics.modelUsed)}${demo.summaryMetrics.escalated ? ' (escalated)' : ''}</span>`
-                : ''
-            }
+        <div
+          id="target-status-banner"
+          class="stage-status-alert is-${escapeHtml(statusBanner.kind)}"
+          data-banner-kind="${escapeHtml(statusBanner.kind)}"
+          role="status"
+        >
+          <div class="stage-status-alert-copy">
+            <span data-banner-msg>${escapeHtml(statusBanner.message)}</span>
           </div>
-          <div class="demo-complete-actions">
-            <button type="button" class="btn btn-sm btn-accent" id="demo-jump-diff-btn">Inspect Unified Diff</button>
-            <button type="button" class="btn btn-sm" id="demo-hear-ab-btn">▶ Hear Before → After</button>
+          <div class="stage-status-actions">
+            <button type="button" class="btn btn-sm" id="dismiss-banner-btn" aria-label="Dismiss notification">Dismiss</button>
           </div>
         </div>`
       : '';
 
   return `
-    <section class="quick-demo-hero" aria-label="1-Click Closed-Loop Judge Demo">
-      <div class="quick-demo-top">
-        <div class="quick-demo-pitch">
-          <div class="quick-demo-kicker-row">
-            ${statusPillHtml}
-            <span class="metric-pill">Target: ${escapeHtml(activeTargetTitle)}</span>
-            <span class="metric-pill">Persona: ${escapeHtml(selectedPersonaLabel)}</span>
-          </div>
-          <h2 class="quick-demo-title">
-            Prove &amp; Repair Real Human Barriers in One Autonomous Closed Loop
-          </h2>
-          <p class="quick-demo-desc">
-            Runs <strong>DOM Physics Probe</strong> → <strong>Decision-2 Triage</strong> (0 output tokens) →
-            <strong>Persona Failure</strong> → <strong>Audible TTS Proof</strong> →
-            <strong>Surgical Patch</strong> → <strong>Re-Verified Pass</strong> live across side-by-side viewports.
-          </p>
-        </div>
-
-        <div class="quick-demo-cta-cluster">
-          <button
-            type="button"
-            id="run-full-demo-btn"
-            class="btn-hero-demo"
-            ${!canRunDemo || running ? 'disabled' : ''}
-          >
-            <span class="hero-cta-icon" aria-hidden="true">${running ? '◌' : '▶'}</span>
-            <span>${
-              running
-                ? 'Running Closed-Loop Demo…'
-                : demo.phase === 'completed'
-                  ? 'Run Full Closed-Loop Demo Again'
-                  : 'Run Full Closed-Loop Demo'
-            }</span>
-          </button>
-
-          ${
-            running
-              ? `<button type="button" id="stop-full-demo-btn" class="btn btn-danger">Stop Demo</button>`
-              : ''
-          }
-        </div>
-      </div>
-
-      <ol class="demo-pipeline-track" aria-label="Closed-loop demo stages">
-        ${stagesHtml}
-      </ol>
-
-      ${keyConfigWarningHtml}
+    <div class="stage-status-stack">
+      ${progressBarHtml}
+      ${keyNoticeHtml}
       ${renderGlobalNotice(activeErrorNotice)}
-      ${completionProofHtml}
-    </section>
+      ${bannerHtml}
+    </div>
   `;
 }

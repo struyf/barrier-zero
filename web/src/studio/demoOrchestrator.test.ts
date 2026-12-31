@@ -14,6 +14,7 @@ import {
   runClosedLoopDemoSequence,
 } from './demoOrchestrator';
 import { renderQuickDemoPanelMarkup } from './QuickDemoPanel';
+import { StudioApp } from './StudioApp';
 
 const BEFORE_SNAP: ProbeSnapshot = {
   viewport_mode: 'desktop',
@@ -297,8 +298,18 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
     expect(personaSpy).not.toHaveBeenCalled();
   });
 
-  it('renders unmistakable 1-click CTA on initial load, 6 progress stages, and graceful banners', () => {
-    const idleHtml = renderQuickDemoPanelMarkup({
+  it('collapses status bar when idle and renders compact 1-line progress bar and graceful error banners', () => {
+    const cleanIdleHtml = renderQuickDemoPanelMarkup({
+      demo: createInitialQuickDemoState(),
+      activeTargetTitle: 'Municipal Housing & Utility Assistance Portal',
+      selectedPersonaLabel: 'Maya (Keyboard-Only · ARIA)',
+      canRunDemo: true,
+      geminiKeyConfigured: true,
+      globalNotice: null,
+    });
+    expect(cleanIdleHtml.trim()).toBe('');
+
+    const localProbeIdleHtml = renderQuickDemoPanelMarkup({
       demo: createInitialQuickDemoState(),
       activeTargetTitle: 'Municipal Housing & Utility Assistance Portal',
       selectedPersonaLabel: 'Maya (Keyboard-Only · ARIA)',
@@ -306,15 +317,24 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       geminiKeyConfigured: false,
       globalNotice: null,
     });
+    expect(localProbeIdleHtml).toContain('LOCAL PROBE MODE');
 
-    const dom = new JSDOM(idleHtml);
-    const doc = dom.window.document;
-    const ctaBtn = doc.querySelector<HTMLButtonElement>('#run-full-demo-btn');
-    expect(ctaBtn).not.toBeNull();
-    expect(ctaBtn?.textContent).toContain('Run Full Closed-Loop Demo');
-    expect(ctaBtn?.disabled).toBe(false);
-    expect(doc.querySelectorAll('[data-demo-stage]')).toHaveLength(6);
-    expect(idleHtml).toContain('LOCAL PROBE MODE');
+    const runningDemo: QuickDemoState = {
+      ...createInitialQuickDemoState(),
+      phase: 'running',
+      activeStageId: 'triage',
+    };
+    const runningHtml = renderQuickDemoPanelMarkup({
+      demo: runningDemo,
+      activeTargetTitle: 'Civic Portal',
+      selectedPersonaLabel: 'Maya',
+      canRunDemo: true,
+      geminiKeyConfigured: true,
+      globalNotice: null,
+    });
+    const runDom = new JSDOM(runningHtml);
+    expect(runDom.window.document.querySelectorAll('[data-demo-stage]')).toHaveLength(6);
+    expect(runDom.window.document.querySelector('#stop-full-demo-inline-btn')).not.toBeNull();
 
     const errorDemo: QuickDemoState = {
       ...createInitialQuickDemoState(),
@@ -341,5 +361,86 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
     expect(errHtml).toContain('Per-IP Rate Limit Reached (HTTP 429)');
     expect(errHtml).toContain('id="retry-demo-notice-btn"');
     expect(errHtml).toContain('id="dismiss-resilience-btn"');
+  });
+
+  it('renders Stage-First layout: slim topbar with Simulate & Fix, dual stage first, and 3-tab bottom drawer', () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      // Invoke private renderShell via bracket access to verify DOM structure without network calls
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      const header = root.querySelector('header.studio-topbar');
+      expect(header).not.toBeNull();
+      const headerText = header?.textContent ?? '';
+      expect(headerText).toContain('BarrierZero');
+      expect(headerText).toContain('URL / HTML');
+      expect(headerText).toContain('Desktop');
+      expect(headerText).toContain('360px');
+      expect(headerText).toContain('200% Zoom');
+      expect(headerText).toContain('+35% i18n');
+      expect(headerText).toContain('Simulate & Fix');
+
+      // Ensure hackathon meta-jargon is absent from the main header
+      expect(headerText).not.toContain('1-Click Judge Experience');
+      expect(headerText).not.toContain('<20s Proof');
+      expect(headerText).not.toContain('0 output tokens');
+      expect(headerText).not.toContain('DOM Physics Probe');
+
+      // Primary CTA button exists in topbar
+      const ctaBtn = header?.querySelector<HTMLButtonElement>('#run-full-demo-btn');
+      expect(ctaBtn).not.toBeNull();
+
+      // Side-by-side Before and After iframes appear before the 3-tab bottom drawer
+      const main = root.querySelector('main.studio-main')!;
+      const children = Array.from(main.children);
+      const stageIdx = children.findIndex((el) => el.classList.contains('split-stage-grid'));
+      const drawerIdx = children.findIndex((el) => el.classList.contains('workbench-drawer'));
+      expect(stageIdx).toBeGreaterThanOrEqual(0);
+      expect(drawerIdx).toBeGreaterThan(stageIdx);
+      expect(root.querySelector('#iframe-before')).not.toBeNull();
+      expect(root.querySelector('#iframe-after')).not.toBeNull();
+
+      // 3-tab bottom drawer switches cleanly between Agent & Audio, Rubric Scores, and Code Diff
+      const drawerTabs = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-drawer-tab]')
+      ).map((b) => b.textContent?.trim());
+      expect(drawerTabs).toEqual(['Agent & Audio', 'Rubric Scores', 'Code Diff']);
+
+      expect(app.getActiveDrawerTab()).toBe('agent');
+      expect(root.querySelector<HTMLElement>('#drawer-panel-agent')?.hidden).toBe(false);
+      expect(root.querySelector<HTMLElement>('#drawer-panel-rubrics')?.hidden).toBe(true);
+      expect(root.querySelector<HTMLElement>('#drawer-panel-diff')?.hidden).toBe(true);
+
+      root.querySelector<HTMLButtonElement>('#drawer-tab-rubrics')?.click();
+      expect(app.getActiveDrawerTab()).toBe('rubrics');
+      expect(root.querySelector<HTMLElement>('#drawer-panel-rubrics')?.hidden).toBe(false);
+      expect(root.querySelector<HTMLElement>('#drawer-panel-agent')?.hidden).toBe(true);
+
+      root.querySelector<HTMLButtonElement>('#drawer-tab-diff')?.click();
+      expect(app.getActiveDrawerTab()).toBe('diff');
+      expect(root.querySelector<HTMLElement>('#drawer-panel-diff')?.hidden).toBe(false);
+
+      // URL / HTML modal opens and contains both URL loader and Custom HTML editor
+      root.querySelector<HTMLButtonElement>('#open-custom-drawer-btn')?.click();
+      expect(root.querySelector<HTMLElement>('#custom-html-drawer')?.hidden).toBe(false);
+      expect(root.querySelector('#url-loader-form')).not.toBeNull();
+      expect(root.querySelector('#custom-html-textarea')).not.toBeNull();
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      dom.window.close();
+    }
   });
 });

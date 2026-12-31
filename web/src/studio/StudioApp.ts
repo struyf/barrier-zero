@@ -70,14 +70,21 @@ import type {
 } from '../types/contracts';
 
 type InspectorTab = 'defects' | 'a11y' | 'log' | 'json';
+type DrawerTab = 'agent' | 'rubrics' | 'diff';
 type BannerKind = 'info' | 'success' | 'error';
 
 const VIEWPORT_MODES: ReadonlyArray<{ mode: ViewportMode; label: string; title: string }> = [
   { mode: 'desktop', label: 'Desktop', title: 'Standard desktop viewport' },
-  { mode: 'mobile_360', label: 'Mobile 360dp', title: 'Compact 360dp mobile viewport' },
-  { mode: 'zoom_200', label: '200% Zoom', title: 'WCAG 1.4.10 200% zoom reflow simulation' },
-  { mode: 'i18n_expand_35', label: '+35% i18n', title: 'Simulated +35% German/Dutch text expansion' },
+  { mode: 'mobile_360', label: '360px', title: 'Compact 360px mobile viewport' },
+  { mode: 'zoom_200', label: '200% Zoom', title: '200% zoom reflow simulation' },
+  { mode: 'i18n_expand_35', label: '+35% i18n', title: '+35% localized text expansion' },
 ];
+
+const TARGET_SHORT_LABELS: Record<string, string> = {
+  'civic-permit': 'Civic Portal',
+  'transit-kiosk': 'Transit Kiosk',
+  'shift-roster': 'Shift Roster',
+};
 
 const KEY_ACTIONS: ReadonlyArray<{ action: ProbeActionType; label: string }> = [
   { action: 'TAB', label: 'Tab' },
@@ -87,11 +94,13 @@ const KEY_ACTIONS: ReadonlyArray<{ action: ProbeActionType; label: string }> = [
   { action: 'ESCAPE', label: 'Escape' },
 ];
 
-const PERSONA_LABELS: Record<'maya' | 'arthur' | 'amina', string> = {
-  maya: 'Maya · Screen-Reader & Keyboard',
-  arthur: 'Arthur · 200% Zoom & Low-Vision',
-  amina: 'Amina · +35% i18n & Plain Language',
-};
+function shortTargetLabel(target: TargetAppSummary): string {
+  if (TARGET_SHORT_LABELS[target.id]) {
+    return TARGET_SHORT_LABELS[target.id];
+  }
+  const clean = target.title.trim();
+  return clean.length > 18 ? `${clean.slice(0, 17)}…` : clean;
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -121,10 +130,12 @@ export class StudioApp {
   private readonly root: HTMLElement;
   private viewportMode: ViewportMode = 'desktop';
   private showOverlays = true;
+  private activeDrawerTab: DrawerTab = 'agent';
   private activeTab: InspectorTab = 'defects';
   private inspectorSlot: StageSlot = 'before';
   private actionLog: StudioActionLogEntry[] = [];
   private logSeq = 0;
+  private statusBanner: { kind: BannerKind; message: string } | null = null;
 
   private targets: TargetAppSummary[] = [];
   private activeTarget: ActiveTargetContext = {
@@ -351,6 +362,24 @@ export class StudioApp {
     return this.quickDemoState;
   }
 
+  getActiveDrawerTab(): DrawerTab {
+    return this.activeDrawerTab;
+  }
+
+  setDrawerTab(tab: DrawerTab, options: { scrollIntoView?: boolean } = {}): void {
+    this.activeDrawerTab = tab;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-drawer-tab]').forEach((btn) => {
+      btn.setAttribute('aria-selected', String(btn.dataset.drawerTab === tab));
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-drawer-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.drawerPanel !== tab;
+    });
+    if (options.scrollIntoView) {
+      const drawer = this.root.querySelector<HTMLElement>('#workbench-drawer');
+      drawer?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
   cancelActiveRuns(): void {
     this.runToken += 1;
     if (this.quickDemoAbortController) {
@@ -426,7 +455,7 @@ export class StudioApp {
     }
 
     this.announce(
-      `Starting 1-click closed-loop demo on ${this.activeTarget.title} with ${personaProfile.name}.`
+      `Starting simulation and fix on ${this.activeTarget.title} with ${personaProfile.name}.`
     );
 
     try {
@@ -436,8 +465,26 @@ export class StudioApp {
         signal: controller.signal,
         onStateChange: (next) => {
           if (token !== this.runToken) return;
+          const prevStage = this.quickDemoState.activeStageId;
+          const prevPhase = this.quickDemoState.phase;
           this.quickDemoState = next;
+          if (next.activeStageId !== prevStage) {
+            if (next.activeStageId === 'triage') {
+              this.setDrawerTab('rubrics');
+            } else if (
+              next.activeStageId === 'persona_before' ||
+              next.activeStageId === 'tts_before'
+            ) {
+              this.setDrawerTab('agent');
+            } else if (next.activeStageId === 'patch') {
+              this.setDrawerTab('diff');
+            }
+          }
+          if (next.phase === 'completed' && prevPhase !== 'completed') {
+            this.setDrawerTab('diff');
+          }
           this.renderQuickDemoPanel();
+          this.updateDrawerBadges();
         },
         runProbeBefore: async () => {
           const snap = await this.beforeBridge.runProbe();
@@ -749,6 +796,7 @@ export class StudioApp {
       error: null,
       verification: null,
     };
+    this.setDrawerTab('diff');
     this.renderRemediationPanel();
     this.announce('Synthesizing surgical remediation patch with Gemini…');
 
@@ -1254,17 +1302,26 @@ export class StudioApp {
     const goalInput = this.mustQuery<HTMLInputElement>('#custom-goal-input');
     const htmlArea = this.mustQuery<HTMLTextAreaElement>('#custom-html-textarea');
     const errEl = this.mustQuery<HTMLElement>('#custom-drawer-error');
+    const urlErrEl = this.root.querySelector<HTMLElement>('#url-modal-error');
+    const urlInput = this.root.querySelector<HTMLInputElement>('#url-loader-input');
 
     titleInput.value = this.activeTarget.title;
     goalInput.value = this.activeTarget.user_goal;
     htmlArea.value = this.activeTarget.html;
+    if (urlInput && this.activeTarget.source_url) {
+      urlInput.value = this.activeTarget.source_url;
+    }
     errEl.hidden = true;
     errEl.textContent = '';
+    if (urlErrEl) {
+      urlErrEl.hidden = true;
+      urlErrEl.textContent = '';
+    }
     this.updateCustomByteCounter(htmlArea.value);
 
     drawer.hidden = false;
     this.drawerOpen = true;
-    htmlArea.focus();
+    (urlInput ?? htmlArea).focus();
   }
 
   closeCustomDrawer(): void {
@@ -1309,62 +1366,171 @@ export class StudioApp {
     this.root.innerHTML = `
       <div class="studio-shell">
         <header class="studio-topbar">
-          <div class="brand-cluster">
-            <div class="brand-logo" aria-hidden="true">B0</div>
-            <div>
-              <h1 class="brand-title">BarrierZero Studio</h1>
-              <div class="brand-subtitle">Split-Stage DOM Physics, Accessibility &amp; Remediation Workbench</div>
+          <div class="topbar-left">
+            <div class="brand-cluster" id="health-pill" title="Checking backend status…">
+              <div class="brand-logo" aria-hidden="true">B0</div>
+              <h1 class="brand-title">BarrierZero</h1>
+              <span class="health-dot" id="health-dot" aria-label="API status"></span>
+              <span id="health-text" class="sr-only">Checking API…</span>
+            </div>
+
+            <div class="topbar-target-group">
+              <div
+                id="topbar-target-switcher"
+                class="segmented-control target-switcher"
+                role="group"
+                aria-label="Target websites"
+              ></div>
+              <button
+                type="button"
+                id="open-custom-drawer-btn"
+                class="btn btn-toolbar"
+                aria-pressed="false"
+                title="Load a public URL or paste custom HTML/CSS"
+              >URL / HTML</button>
             </div>
           </div>
 
-          <div class="topbar-controls">
-            <div class="segmented-control" role="group" aria-label="Viewport simulation mode">
+          <div class="topbar-right">
+            <div class="segmented-control viewport-switcher" role="group" aria-label="Viewport mode">
               ${vpButtons}
             </div>
-            <button type="button" id="toggle-overlays-btn" class="btn" aria-pressed="true">Overlays: On</button>
-            <button type="button" id="reprobe-btn" class="btn btn-accent">Re-Probe Both</button>
-            <div class="health-pill" id="health-pill" title="Backend runtime status">
-              <span class="health-dot" id="health-dot"></span>
-              <span id="health-text">Checking API…</span>
+
+            <div class="topbar-cta-group">
+              <button
+                type="button"
+                id="run-full-demo-btn"
+                class="btn-primary-cta"
+                disabled
+              >
+                <span class="cta-icon" aria-hidden="true">▶</span>
+                <span class="cta-label">Simulate &amp; Fix</span>
+              </button>
+              <button
+                type="button"
+                id="stop-full-demo-btn"
+                class="btn btn-sm btn-danger"
+                hidden
+              >Stop</button>
             </div>
           </div>
         </header>
 
-        <section id="quick-demo-slot" class="quick-demo-slot" aria-label="1-Click Judge Quick-Demo"></section>
-
-        <section id="pipeline-slot-top" class="pipeline-slot" aria-label="Target selector and URL/HTML loader"></section>
-
         <main class="studio-main">
-          <div id="triage-slot" class="triage-slot"></div>
+          <section id="quick-demo-slot" class="stage-status-slot" aria-label="Simulation status"></section>
 
           <section class="split-stage-grid" aria-label="Before and After live sandboxed viewports">
-            ${this.renderStageCard('before', 'Before · Target App')}
-            ${this.renderStageCard('after', 'After · Remediated')}
+            ${this.renderStageCard('before', 'Before')}
+            ${this.renderStageCard('after', 'After')}
           </section>
 
-          <div id="remediation-slot" class="remediation-slot"></div>
-
-          <div id="tts-slot" class="tts-slot"></div>
-
-          <div id="persona-slot" class="persona-slot"></div>
-
-          <section class="inspector-dock" aria-label="Deterministic DOM Physics and Accessibility Inspector">
-            <div class="inspector-header">
-              <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
-                <button type="button" class="tab-btn" role="tab" data-tab="defects" aria-selected="true">Defects &amp; Delta</button>
-                <button type="button" class="tab-btn" role="tab" data-tab="a11y" aria-selected="false">Accessibility Tree</button>
-                <button type="button" class="tab-btn" role="tab" data-tab="log" aria-selected="false">Action Timeline</button>
-                <button type="button" class="tab-btn" role="tab" data-tab="json" aria-selected="false">ProbeSnapshot JSON</button>
+          <section class="workbench-drawer" id="workbench-drawer" aria-label="Inspection panels">
+            <div class="workbench-drawer-bar">
+              <div class="workbench-drawer-tabs" role="tablist" aria-label="Inspector sections">
+                <button
+                  type="button"
+                  class="drawer-tab-btn"
+                  role="tab"
+                  id="drawer-tab-agent"
+                  data-drawer-tab="agent"
+                  aria-controls="drawer-panel-agent"
+                  aria-selected="${this.activeDrawerTab === 'agent'}"
+                >
+                  <span>Agent &amp; Audio</span>
+                  <span class="drawer-tab-badge" id="drawer-badge-agent" hidden></span>
+                </button>
+                <button
+                  type="button"
+                  class="drawer-tab-btn"
+                  role="tab"
+                  id="drawer-tab-rubrics"
+                  data-drawer-tab="rubrics"
+                  aria-controls="drawer-panel-rubrics"
+                  aria-selected="${this.activeDrawerTab === 'rubrics'}"
+                >
+                  <span>Rubric Scores</span>
+                  <span class="drawer-tab-badge" id="drawer-badge-rubrics" hidden></span>
+                </button>
+                <button
+                  type="button"
+                  class="drawer-tab-btn"
+                  role="tab"
+                  id="drawer-tab-diff"
+                  data-drawer-tab="diff"
+                  aria-controls="drawer-panel-diff"
+                  aria-selected="${this.activeDrawerTab === 'diff'}"
+                >
+                  <span>Code Diff</span>
+                  <span class="drawer-tab-badge" id="drawer-badge-diff" hidden></span>
+                </button>
               </div>
-              <div class="topbar-controls">
-                <div class="segmented-control" role="group" aria-label="Inspector stage focus">
-                  <button type="button" class="seg-btn" data-inspector-slot="before" aria-pressed="true">Inspect Before</button>
-                  <button type="button" class="seg-btn" data-inspector-slot="after" aria-pressed="false">Inspect After</button>
-                </div>
-                <button type="button" class="btn btn-sm" id="copy-json-btn">Copy Snapshot JSON</button>
+
+              <div class="workbench-drawer-tools">
+                <button type="button" id="toggle-overlays-btn" class="btn btn-sm" aria-pressed="true">Overlays: On</button>
+                <button type="button" id="reprobe-btn" class="btn btn-sm">Re-Scan</button>
               </div>
             </div>
-            <div class="inspector-body" id="inspector-body"></div>
+
+            <div class="workbench-drawer-body">
+              <div
+                id="drawer-panel-agent"
+                class="drawer-tab-panel"
+                role="tabpanel"
+                aria-labelledby="drawer-tab-agent"
+                data-drawer-panel="agent"
+                ${this.activeDrawerTab !== 'agent' ? 'hidden' : ''}
+              >
+                <div id="persona-slot" class="persona-slot"></div>
+                <div id="tts-slot" class="tts-slot"></div>
+              </div>
+
+              <div
+                id="drawer-panel-rubrics"
+                class="drawer-tab-panel"
+                role="tabpanel"
+                aria-labelledby="drawer-tab-rubrics"
+                data-drawer-panel="rubrics"
+                ${this.activeDrawerTab !== 'rubrics' ? 'hidden' : ''}
+              >
+                <div id="triage-slot" class="triage-slot"></div>
+
+                <details class="dom-diagnostics-details">
+                  <summary class="dom-diagnostics-summary">
+                    <span>DOM Tree, Defects &amp; Raw Snapshot Inspector</span>
+                    <span class="mono dom-diagnostics-hint" id="dom-diagnostics-summary-count"></span>
+                  </summary>
+                  <section class="inspector-dock" aria-label="DOM and Accessibility Inspector">
+                    <div class="inspector-header">
+                      <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+                        <button type="button" class="tab-btn" role="tab" data-tab="defects" aria-selected="true">Defects &amp; Delta</button>
+                        <button type="button" class="tab-btn" role="tab" data-tab="a11y" aria-selected="false">Accessibility Tree</button>
+                        <button type="button" class="tab-btn" role="tab" data-tab="log" aria-selected="false">Action Timeline</button>
+                        <button type="button" class="tab-btn" role="tab" data-tab="json" aria-selected="false">Snapshot JSON</button>
+                      </div>
+                      <div class="topbar-controls">
+                        <div class="segmented-control" role="group" aria-label="Inspector stage focus">
+                          <button type="button" class="seg-btn" data-inspector-slot="before" aria-pressed="true">Before</button>
+                          <button type="button" class="seg-btn" data-inspector-slot="after" aria-pressed="false">After</button>
+                        </div>
+                        <button type="button" class="btn btn-sm" id="copy-json-btn">Copy JSON</button>
+                      </div>
+                    </div>
+                    <div class="inspector-body" id="inspector-body"></div>
+                  </section>
+                </details>
+              </div>
+
+              <div
+                id="drawer-panel-diff"
+                class="drawer-tab-panel"
+                role="tabpanel"
+                aria-labelledby="drawer-tab-diff"
+                data-drawer-panel="diff"
+                ${this.activeDrawerTab !== 'diff' ? 'hidden' : ''}
+              >
+                <div id="remediation-slot" class="remediation-slot"></div>
+              </div>
+            </div>
           </section>
         </main>
 
@@ -1379,13 +1545,30 @@ export class StudioApp {
           <div class="drawer-panel">
             <div class="drawer-header">
               <div>
-                <h2 id="custom-drawer-title" class="drawer-title">Custom HTML / CSS Target Editor</h2>
-                <div class="drawer-subtitle">Paste or edit self-contained HTML &amp; CSS to probe inside the sandboxed stage (max 256 KB).</div>
+                <h2 id="custom-drawer-title" class="drawer-title">Load Public URL or Custom HTML</h2>
+                <div class="drawer-subtitle">Fetch any public webpage (SSRF-protected) or paste self-contained HTML/CSS (max 256 KB).</div>
               </div>
-              <button type="button" class="btn btn-sm" id="close-custom-drawer-btn" aria-label="Close custom HTML editor">Close</button>
+              <button type="button" class="btn btn-sm" id="close-custom-drawer-btn" aria-label="Close URL and HTML loader">Close</button>
             </div>
 
             <div class="drawer-body">
+              <div class="modal-url-section">
+                <label for="url-loader-input" class="field-label">Fetch Public URL</label>
+                <form id="url-loader-form" class="url-loader-form" novalidate>
+                  <input
+                    type="url"
+                    id="url-loader-input"
+                    class="text-input url-input"
+                    placeholder="https://example.org"
+                    autocomplete="url"
+                  />
+                  <button type="submit" id="url-loader-btn" class="btn btn-accent">Fetch URL</button>
+                </form>
+                <div id="url-modal-error" class="inline-alert error" role="alert" hidden></div>
+              </div>
+
+              <div class="modal-divider"><span>or edit HTML / CSS directly</span></div>
+
               <div class="drawer-fields">
                 <div class="field-group">
                   <label for="custom-title-input" class="field-label">Target Title</label>
@@ -1442,6 +1625,7 @@ export class StudioApp {
         this.renderTtsPanel();
         this.renderPersonaPanel();
         this.renderInspector();
+        this.updateDrawerBadges();
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
     });
@@ -1454,6 +1638,7 @@ export class StudioApp {
         this.renderTtsPanel();
         this.renderPersonaPanel();
         this.renderInspector();
+        this.updateDrawerBadges();
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
     });
@@ -1465,143 +1650,86 @@ export class StudioApp {
     this.renderRemediationPanel();
     this.renderTtsPanel();
     this.renderPersonaPanel();
+    this.updateDrawerBadges();
   }
 
   private renderTargetDock(): void {
-    const slot = this.mustQuery<HTMLElement>('#pipeline-slot-top');
-    const urlInputPrev = slot.querySelector<HTMLInputElement>('#url-loader-input')?.value ?? '';
-    const existingBanner = slot.querySelector<HTMLElement>('#target-status-banner');
-    const bannerHidden = existingBanner ? existingBanner.hidden : true;
-    const bannerText = existingBanner?.querySelector<HTMLElement>('[data-banner-msg]')?.textContent ?? '';
-    const bannerKind = (existingBanner?.dataset.bannerKind as BannerKind | undefined) ?? 'info';
+    const switcher = this.root.querySelector<HTMLElement>('#topbar-target-switcher');
+    if (switcher) {
+      if (this.targets.length > 0) {
+        switcher.innerHTML = this.targets
+          .map((t) => {
+            const isSelected =
+              this.activeTarget.source === 'showcase' && this.activeTarget.id === t.id;
+            const tooltip = `${t.title} — ${t.user_goal} (Static linter: ${t.naive_linter_score}/100)`;
+            return `
+              <button
+                type="button"
+                class="seg-btn"
+                data-target-id="${escapeHtml(t.id)}"
+                aria-pressed="${isSelected}"
+                title="${escapeHtml(tooltip)}"
+              >${escapeHtml(shortTargetLabel(t))}</button>
+            `;
+          })
+          .join('');
 
-    const targetCardsHtml =
-      this.targets.length > 0
-        ? this.targets
-            .map((t) => {
-              const isSelected =
-                this.activeTarget.source === 'showcase' && this.activeTarget.id === t.id;
-              return `
-                <button
-                  type="button"
-                  class="target-card"
-                  data-target-id="${escapeHtml(t.id)}"
-                  aria-pressed="${isSelected}"
-                >
-                  <div class="target-card-top">
-                    <span class="target-cat">${escapeHtml(t.category)}</span>
-                    <span class="linter-chip" title="Superficial static linter score">Linter ${t.naive_linter_score}/100</span>
-                  </div>
-                  <div class="target-card-title">${escapeHtml(t.title)}</div>
-                  <div class="target-card-meta">
-                    <span class="persona-chip">${escapeHtml(PERSONA_LABELS[t.default_persona])}</span>
-                  </div>
-                </button>
-              `;
-            })
-            .join('')
-        : `<div class="target-fallback-note">Loading built-in showcase apps from <code>/api/targets</code>…</div>`;
-
-    const sourceBadgeText =
-      this.activeTarget.source === 'showcase'
-        ? `Showcase · ${this.activeTarget.id}`
-        : this.activeTarget.source === 'url'
-          ? `Fetched URL · ${formatKb(this.activeTarget.byte_len)}`
-          : `Custom HTML · ${formatKb(this.activeTarget.byte_len)}`;
-
-    slot.innerHTML = `
-      <div class="target-workbench">
-        <div class="target-workbench-row">
-          <div class="target-cards-strip" role="group" aria-label="Built-in showcase target applications">
-            ${targetCardsHtml}
-          </div>
-
-          <div class="target-loaders-panel">
-            <form id="url-loader-form" class="url-loader-form" novalidate>
-              <label for="url-loader-input" class="sr-only">Public HTTP or HTTPS URL to audit</label>
-              <input
-                type="url"
-                id="url-loader-input"
-                class="text-input url-input"
-                placeholder="https://example.org (SSRF-safe public URL)…"
-                value="${escapeHtml(urlInputPrev)}"
-                autocomplete="url"
-              />
-              <button type="submit" id="url-loader-btn" class="btn btn-accent" ${this.fetchingUrl ? 'disabled' : ''}>
-                ${this.fetchingUrl ? 'Fetching…' : 'Fetch URL'}
-              </button>
-            </form>
-            <button type="button" id="open-custom-drawer-btn" class="btn">Custom HTML/CSS</button>
-          </div>
-        </div>
-
-        <div class="active-goal-strip">
-          <span class="source-pill ${escapeHtml(this.activeTarget.source)}">${escapeHtml(sourceBadgeText)}</span>
-          <span class="goal-text"><strong>Goal:</strong> ${escapeHtml(this.activeTarget.user_goal)}</span>
-          ${
-            this.activeTarget.source_url
-              ? `<span class="mono source-url-chip" title="${escapeHtml(this.activeTarget.source_url)}">${escapeHtml(this.activeTarget.source_url)}</span>`
-              : ''
-          }
-        </div>
-
-        <div
-          id="target-status-banner"
-          class="inline-alert ${escapeHtml(bannerKind)}"
-          data-banner-kind="${escapeHtml(bannerKind)}"
-          role="status"
-          ${bannerHidden ? 'hidden' : ''}
-        >
-          <span data-banner-msg>${escapeHtml(bannerText)}</span>
-          <button type="button" class="btn btn-sm" id="dismiss-banner-btn" aria-label="Dismiss notification">Dismiss</button>
-        </div>
-      </div>
-    `;
-
-    slot.querySelectorAll<HTMLButtonElement>('[data-target-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.targetId;
-        if (id) {
-          void this.selectTargetById(id);
-        }
-      });
-    });
-
-    const urlForm = slot.querySelector<HTMLFormElement>('#url-loader-form');
-    urlForm?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const input = slot.querySelector<HTMLInputElement>('#url-loader-input');
-      if (input) {
-        void this.handleFetchPublicUrl(input.value);
+        switcher.querySelectorAll<HTMLButtonElement>('[data-target-id]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const id = btn.dataset.targetId;
+            if (id) {
+              void this.selectTargetById(id);
+            }
+          });
+        });
+      } else {
+        switcher.innerHTML = `<span class="target-loading-pill">Loading targets…</span>`;
       }
-    });
+    }
 
-    const openDrawerBtn = slot.querySelector<HTMLButtonElement>('#open-custom-drawer-btn');
-    openDrawerBtn?.addEventListener('click', () => {
-      this.openCustomDrawer();
-    });
-
-    const dismissBtn = slot.querySelector<HTMLButtonElement>('#dismiss-banner-btn');
-    dismissBtn?.addEventListener('click', () => {
-      this.clearBanner();
-    });
+    const modalTrigger = this.root.querySelector<HTMLButtonElement>('#open-custom-drawer-btn');
+    if (modalTrigger) {
+      const isCustomOrUrl =
+        this.activeTarget.source === 'url' || this.activeTarget.source === 'custom';
+      modalTrigger.setAttribute('aria-pressed', String(isCustomOrUrl));
+      modalTrigger.textContent = isCustomOrUrl
+        ? this.activeTarget.source === 'url'
+          ? 'URL •'
+          : 'HTML •'
+        : 'URL / HTML';
+      modalTrigger.title = isCustomOrUrl
+        ? `Active: ${this.activeTarget.title}${this.activeTarget.source_url ? ` (${this.activeTarget.source_url})` : ''} — click to edit`
+        : 'Load a public URL or paste custom HTML/CSS';
+    }
   }
 
   private async handleFetchPublicUrl(rawUrl: string): Promise<void> {
     if (this.fetchingUrl) return;
+    const urlErrEl = this.root.querySelector<HTMLElement>('#url-modal-error');
+    const setModalError = (msg: string | null) => {
+      if (!urlErrEl) return;
+      if (!msg) {
+        urlErrEl.hidden = true;
+        urlErrEl.textContent = '';
+      } else {
+        urlErrEl.hidden = false;
+        urlErrEl.textContent = msg;
+      }
+    };
+
     const trimmed = rawUrl.trim();
     if (!trimmed) {
-      this.showBanner('error', 'Enter a public http:// or https:// URL to fetch.');
+      setModalError('Enter a public http:// or https:// URL to fetch.');
       return;
     }
 
+    setModalError(null);
     this.fetchingUrl = true;
     const btn = this.root.querySelector<HTMLButtonElement>('#url-loader-btn');
     if (btn) {
       btn.disabled = true;
       btn.textContent = 'Fetching…';
     }
-    this.showBanner('info', `Validating DNS/IP SSRF policy & fetching ${trimmed}…`);
 
     try {
       const res = await fetchExternalTarget(trimmed);
@@ -1628,9 +1756,10 @@ export class StudioApp {
       this.renderQuickDemoPanel();
       this.renderTargetDock();
       this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
+      this.closeCustomDrawer();
       this.showBanner(
         'success',
-        `Loaded & sanitized "${res.title}" (${formatKb(res.byte_len)}) with SSRF & script protections active.`
+        `Loaded "${res.title}" (${formatKb(res.byte_len)}) with SSRF & script sanitization active.`
       );
 
       await Promise.allSettled([
@@ -1645,7 +1774,7 @@ export class StudioApp {
           : err instanceof Error
             ? err.message
             : 'Unable to fetch target URL';
-      this.showBanner('error', msg);
+      setModalError(msg);
       this.announce(`URL fetch failed: ${msg}`);
     } finally {
       this.fetchingUrl = false;
@@ -1721,22 +1850,13 @@ export class StudioApp {
   }
 
   private showBanner(kind: BannerKind, message: string): void {
-    const banner = this.root.querySelector<HTMLElement>('#target-status-banner');
-    if (!banner) return;
-    banner.hidden = false;
-    banner.className = `inline-alert ${kind}`;
-    banner.dataset.bannerKind = kind;
-    const msgEl = banner.querySelector<HTMLElement>('[data-banner-msg]');
-    if (msgEl) {
-      msgEl.textContent = message;
-    }
+    this.statusBanner = { kind, message };
+    this.renderQuickDemoPanel();
   }
 
   private clearBanner(): void {
-    const banner = this.root.querySelector<HTMLElement>('#target-status-banner');
-    if (banner) {
-      banner.hidden = true;
-    }
+    this.statusBanner = null;
+    this.renderQuickDemoPanel();
   }
 
   private updateStageSubtitles(beforeTitle: string, afterStatus: string): void {
@@ -1792,6 +1912,33 @@ export class StudioApp {
 
   private wireControls(): void {
     document.addEventListener('keydown', this.handleGlobalKeydown);
+
+    this.mustQuery<HTMLButtonElement>('#run-full-demo-btn').addEventListener('click', () => {
+      void this.runFullClosedLoopDemo();
+    });
+
+    this.mustQuery<HTMLButtonElement>('#stop-full-demo-btn').addEventListener('click', () => {
+      this.stopFullDemo();
+    });
+
+    this.mustQuery<HTMLButtonElement>('#open-custom-drawer-btn').addEventListener('click', () => {
+      this.openCustomDrawer();
+    });
+
+    this.mustQuery<HTMLFormElement>('#url-loader-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = this.mustQuery<HTMLInputElement>('#url-loader-input');
+      void this.handleFetchPublicUrl(input.value);
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-drawer-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.drawerTab as DrawerTab | undefined;
+        if (tab) {
+          this.setDrawerTab(tab);
+        }
+      });
+    });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-vp-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2179,6 +2326,8 @@ export class StudioApp {
     host.querySelector<HTMLButtonElement>('#run-triage-both-btn')?.addEventListener('click', () => {
       void this.runTriageBoth();
     });
+
+    this.updateDrawerBadges();
   }
 
   private isPersonaRunning(): boolean {
@@ -2343,6 +2492,8 @@ export class StudioApp {
         }
       });
     });
+
+    this.updateDrawerBadges();
   }
 
   private revokeTtsUrls(): void {
@@ -2826,6 +2977,8 @@ export class StudioApp {
         }
       });
     });
+
+    this.updateDrawerBadges();
   }
 
   private resetRemediationState(): void {
@@ -2935,6 +3088,8 @@ export class StudioApp {
       this.triggerTextDownload(filename, htmlText, 'text/html;charset=utf-8');
       this.announce(`Downloaded ${filename}`);
     });
+
+    this.updateDrawerBadges();
   }
 
   private maybeSurfaceGlobalNotice(err: unknown, sourceStage: string): void {
@@ -2950,7 +3105,133 @@ export class StudioApp {
     }
   }
 
+  private updateTopbarCta(): void {
+    const ctaBtn = this.root.querySelector<HTMLButtonElement>('#run-full-demo-btn');
+    const stopBtn = this.root.querySelector<HTMLButtonElement>('#stop-full-demo-btn');
+    const running = this.quickDemoState.phase === 'running';
+    const canRun = this.beforeBridge.snapshot !== null && Boolean(this.activeTarget.html.trim());
+
+    if (ctaBtn) {
+      ctaBtn.disabled = !canRun || running;
+      const iconEl = ctaBtn.querySelector<HTMLElement>('.cta-icon');
+      const labelEl = ctaBtn.querySelector<HTMLElement>('.cta-label');
+      if (iconEl) {
+        iconEl.textContent = running ? '◌' : '▶';
+      }
+      if (labelEl) {
+        labelEl.textContent = running ? 'Simulating…' : 'Simulate & Fix';
+      }
+    }
+    if (stopBtn) {
+      stopBtn.hidden = !running;
+    }
+  }
+
+  private updateDrawerBadges(): void {
+    const setBadge = (
+      id: string,
+      text: string | null,
+      tone: 'neutral' | 'focus' | 'clean' | 'warn' | 'critical' = 'neutral'
+    ) => {
+      const el = this.root.querySelector<HTMLElement>(`#${id}`);
+      if (!el) return;
+      if (!text) {
+        el.hidden = true;
+        el.textContent = '';
+        el.className = 'drawer-tab-badge';
+        return;
+      }
+      el.hidden = false;
+      el.textContent = text;
+      el.className = `drawer-tab-badge tone-${tone}`;
+    };
+
+    // 1. Agent & Audio badge
+    const pBefore = this.personaState.before;
+    const pAfter = this.personaState.after;
+    const ttsPlaying =
+      this.ttsState.before.status === 'playing' ||
+      this.ttsState.after.status === 'playing' ||
+      this.stepAudioStatus.playing;
+    if (pBefore.status === 'running' || pAfter.status === 'running') {
+      setBadge('drawer-badge-agent', 'Running', 'focus');
+    } else if (ttsPlaying) {
+      setBadge('drawer-badge-agent', 'Audio', 'focus');
+    } else if (pAfter.status === 'goal_reached') {
+      setBadge('drawer-badge-agent', 'Pass', 'clean');
+    } else if (pBefore.status === 'blocked') {
+      setBadge('drawer-badge-agent', 'Blocked', 'critical');
+    } else if (pBefore.steps.length + pAfter.steps.length > 0) {
+      setBadge('drawer-badge-agent', `${pBefore.steps.length + pAfter.steps.length} steps`, 'neutral');
+    } else {
+      setBadge('drawer-badge-agent', null);
+    }
+
+    // 2. Rubric Scores badge
+    const beforeTriage = this.triageState.before.result;
+    const afterTriage = this.triageState.after.result;
+    const beforeSnap = this.getSnapshot('before');
+    const afterSnap = this.getSnapshot('after');
+    if (this.triageState.before.loading || this.triageState.after.loading) {
+      setBadge('drawer-badge-rubrics', 'Scoring', 'focus');
+    } else if (afterTriage) {
+      const afterChoice = afterTriage.answers.focus_escapability.choice;
+      setBadge(
+        'drawer-badge-rubrics',
+        afterChoice === 'escapable' ? 'Escapable' : afterChoice ?? 'Scored',
+        afterChoice === 'escapable' ? 'clean' : 'warn'
+      );
+    } else if (beforeTriage) {
+      const beforeChoice = beforeTriage.answers.focus_escapability.choice;
+      setBadge(
+        'drawer-badge-rubrics',
+        beforeChoice === 'trapped' ? 'Trapped' : 'Scored',
+        beforeChoice === 'trapped' ? 'critical' : 'neutral'
+      );
+    } else if (beforeSnap && beforeSnap.defects.length > 0) {
+      setBadge(
+        'drawer-badge-rubrics',
+        `${beforeSnap.defects.length} ${beforeSnap.defects.length === 1 ? 'issue' : 'issues'}`,
+        'warn'
+      );
+    } else {
+      setBadge('drawer-badge-rubrics', null);
+    }
+
+    const diagCount = this.root.querySelector<HTMLElement>('#dom-diagnostics-summary-count');
+    if (diagCount) {
+      const bCount = beforeSnap?.defects.length ?? 0;
+      const aCount = afterSnap?.defects.length ?? 0;
+      diagCount.textContent = `Before: ${bCount} · After: ${aCount}`;
+    }
+
+    // 3. Code Diff badge
+    const rem = this.remediationState;
+    if (
+      rem.phase === 'synthesizing' ||
+      rem.phase === 'mounting' ||
+      rem.phase === 'verifying_triage' ||
+      rem.phase === 'verifying_persona'
+    ) {
+      setBadge('drawer-badge-diff', 'Fixing', 'focus');
+    } else if (rem.verification?.resolved) {
+      setBadge('drawer-badge-diff', 'Verified', 'clean');
+    } else if (rem.result?.diff_stats) {
+      setBadge(
+        'drawer-badge-diff',
+        `+${rem.result.diff_stats.additions}/-${rem.result.diff_stats.deletions}`,
+        'neutral'
+      );
+    } else if (rem.result) {
+      setBadge('drawer-badge-diff', 'Patched', 'clean');
+    } else {
+      setBadge('drawer-badge-diff', null);
+    }
+  }
+
   private renderQuickDemoPanel(): void {
+    this.updateTopbarCta();
+
     const host = this.root.querySelector<HTMLElement>('#quick-demo-slot');
     if (!host) return;
 
@@ -2962,13 +3243,10 @@ export class StudioApp {
       canRunDemo: this.beforeBridge.snapshot !== null && Boolean(this.activeTarget.html.trim()),
       geminiKeyConfigured: this.geminiKeyConfigured,
       globalNotice: this.globalNotice,
+      statusBanner: this.statusBanner,
     });
 
-    host.querySelector<HTMLButtonElement>('#run-full-demo-btn')?.addEventListener('click', () => {
-      void this.runFullClosedLoopDemo();
-    });
-
-    host.querySelector<HTMLButtonElement>('#stop-full-demo-btn')?.addEventListener('click', () => {
+    host.querySelector<HTMLButtonElement>('#stop-full-demo-inline-btn')?.addEventListener('click', () => {
       this.stopFullDemo();
     });
 
@@ -2981,12 +3259,16 @@ export class StudioApp {
       this.dismissGlobalNotice();
     });
 
+    host.querySelector<HTMLButtonElement>('#dismiss-banner-btn')?.addEventListener('click', () => {
+      this.clearBanner();
+    });
+
     host.querySelector<HTMLButtonElement>('#demo-jump-diff-btn')?.addEventListener('click', () => {
-      const el = this.root.querySelector<HTMLElement>('#remediation-slot');
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      this.setDrawerTab('diff', { scrollIntoView: true });
     });
 
     host.querySelector<HTMLButtonElement>('#demo-hear-ab-btn')?.addEventListener('click', () => {
+      this.setDrawerTab('agent', { scrollIntoView: true });
       void this.compareTtsBeforeAfter();
     });
   }

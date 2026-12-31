@@ -19,39 +19,39 @@ export const QUICK_DEMO_STAGE_DEFINITIONS: ReadonlyArray<{
 }> = [
   {
     id: 'probe',
-    label: '1. DOM Physics Probe',
-    shortLabel: 'Probe',
-    modelTag: 'Deterministic',
+    label: '1. Page Scan',
+    shortLabel: 'Scan',
+    modelTag: 'Local',
   },
   {
     id: 'triage',
-    label: '2. Decision-2 Triage',
-    shortLabel: 'Decision-2',
+    label: '2. Rubric Scores',
+    shortLabel: 'Rubrics',
     modelTag: 'gemini-decision-2',
   },
   {
     id: 'persona_before',
-    label: '3. Persona Failure',
-    shortLabel: 'Persona Fail',
+    label: '3. Persona Simulation',
+    shortLabel: 'Simulate',
     modelTag: 'gemini-helium',
   },
   {
     id: 'tts_before',
-    label: '4. TTS Proof',
-    shortLabel: 'TTS Proof',
+    label: '4. Screen-Reader Audio',
+    shortLabel: 'Audio',
     modelTag: 'gemini-3.8-flash-tts',
   },
   {
     id: 'patch',
-    label: '5. Surgical Patch',
-    shortLabel: 'Patch',
+    label: '5. Code Fix',
+    shortLabel: 'Fix',
     modelTag: 'helium / 4-neon',
   },
   {
     id: 'verify',
-    label: '6. Re-Verified Pass',
-    shortLabel: 'Re-Verify',
-    modelTag: 'Closed-Loop',
+    label: '6. Re-Verify After',
+    shortLabel: 'Verify',
+    modelTag: 'After',
   },
 ];
 
