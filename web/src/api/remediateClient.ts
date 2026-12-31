@@ -180,10 +180,16 @@ export function computeVerificationSummary(opts: {
 }): VerificationSummary {
   const beforeDefects = opts.beforeSnap?.defects.length ?? 0;
   const afterDefects = opts.afterSnap?.defects.length ?? 0;
-  const beforeTrap = Boolean(opts.beforeSnap?.modal_trap_detected);
+  const beforeTrap =
+    Boolean(opts.beforeSnap?.modal_trap_detected) ||
+    opts.beforePersona.steps.some((step) => step.modal_trap_detected);
   const afterTrap = Boolean(opts.afterSnap?.modal_trap_detected);
-  const beforeFocusChoice = opts.beforeTriage?.answers.focus_escapability.choice ?? null;
-  const afterFocusChoice = opts.afterTriage?.answers.focus_escapability.choice ?? null;
+  const beforeFocusChoice = beforeTrap
+    ? 'trapped'
+    : (opts.beforeTriage?.answers.focus_escapability.choice ?? null);
+  const afterFocusChoice = afterTrap
+    ? 'trapped'
+    : (opts.afterTriage?.answers.focus_escapability.choice ?? null);
   const beforeAvgRubric = averageScoreRubrics(opts.beforeTriage?.answers);
   const afterAvgRubric = averageScoreRubrics(opts.afterTriage?.answers);
   const beforePersonaStatus = opts.beforePersona.status;

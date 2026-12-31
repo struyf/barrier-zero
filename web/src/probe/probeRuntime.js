@@ -734,23 +734,39 @@
       return { trapped: false, reason: null, modalNodeId: modalNodeId };
     }
 
+    function isNumericOrCounterText(trimmed) {
+      if (!trimmed || trimmed.length < 3) return true;
+      const withoutNumericTokens = trimmed
+        .replace(
+          /[#€$£¥%]?\s*\d+(?:[.,:/–—-]\d+)*(?:\s*(?:h|hr|hrs|m|min|s|sec|d|w|wk|px|dp|rem|em|kb|mb|%|€|\$|£|¥))?\b/gi,
+          ' '
+        )
+        .replace(/[\s/·•|:,.;()[\]{}+–—−\-€$£¥%#°]+/g, ' ')
+        .trim();
+      return (
+        withoutNumericTokens.length < 3 ||
+        !/[A-Za-z\u00C0-\u024F]{2,}/.test(withoutNumericTokens)
+      );
+    }
+
     function expandStringBy35Percent(str) {
       const trimmed = str.trim();
-      if (!trimmed || trimmed.length < 3) return str;
+      if (isNumericOrCounterText(trimmed)) return str;
       // Preserve leading/trailing whitespace
       const leadMatch = str.match(/^\s*/);
       const trailMatch = str.match(/\s*$/);
       const lead = leadMatch ? leadMatch[0] : '';
       const trail = trailMatch ? trailMatch[0] : '';
-      const targetExtra = Math.max(4, Math.ceil(trimmed.length * 0.35));
-      const tokens = ['beschikbaarheid', 'bevestiging', 'aanvraag', 'instelling', 'overzicht'];
+      const targetExtra = Math.max(5, Math.ceil(trimmed.length * 0.35));
+      const tokens = ['confirmation', 'preferences', 'availability', 'overview', 'schedule'];
       let extra = '';
       let idx = trimmed.length % tokens.length;
       while (extra.length < targetExtra) {
-        extra += (extra ? ' ' : ' · ') + tokens[idx % tokens.length];
+        const word = tokens[idx % tokens.length];
+        extra += (extra ? ' ' : ' · ') + word;
         idx += 1;
       }
-      return lead + trimmed + extra.slice(0, targetExtra) + trail;
+      return lead + trimmed + extra + trail;
     }
 
     function restoreI18nText() {
@@ -783,7 +799,7 @@
             isElementVisible(parent)
           ) {
             const raw = node.nodeValue || '';
-            if (raw.trim().length >= 3) {
+            if (!isNumericOrCounterText(raw.trim())) {
               if (!originalTextMap.has(node)) {
                 originalTextMap.set(node, raw);
               }
@@ -1128,9 +1144,10 @@
           '[data-bz-overlay="blind-speech-alert"]{padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.22);border:1px solid rgba(244,63,94,0.65);color:#fecdd3;font-size:9px;}' +
           '[data-bz-overlay="blind-speech-text"]{font:700 15px/1.35 Inter,system-ui,-apple-system,sans-serif;color:#fafafa;word-break:break-word;}' +
           '[data-bz-overlay="blind-speech-box"][data-unlabeled="true"] [data-bz-overlay="blind-speech-text"]{color:#fda4af;}' +
-          '[data-bz-overlay="cognitive-banner"]{position:fixed;top:10px;left:10px;padding:5px 10px;border-radius:999px;background:rgba(17,17,20,0.94);border:1px solid rgba(245,158,11,0.65);color:#fcd34d;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.03em;box-shadow:0 6px 18px rgba(0,0,0,0.45);pointer-events:none;z-index:6;}' +
+          '[data-bz-overlay="cognitive-banner"]{position:fixed;bottom:10px;left:10px;padding:5px 10px;border-radius:999px;background:rgba(17,17,20,0.94);border:1px solid rgba(245,158,11,0.65);color:#fcd34d;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.03em;box-shadow:0 6px 18px rgba(0,0,0,0.45);pointer-events:none;z-index:6;}' +
           '[data-bz-overlay="cognitive-box"]{position:fixed;border:2px solid rgba(245,158,11,0.94);background:rgba(245,158,11,0.14);border-radius:6px;box-sizing:border-box;box-shadow:0 0 0 2px rgba(245,158,11,0.16);pointer-events:none;z-index:3;}' +
           '[data-bz-overlay="cognitive-tag"]{position:absolute;top:-17px;left:0;background:#451a03;color:#fde68a;border:1px solid rgba(245,158,11,0.82);border-radius:4px;padding:1px 6px;font:700 9px/13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.38);}' +
+          '[data-bz-overlay="focus-pill"][data-edge-flip="below"],[data-bz-overlay="cognitive-tag"][data-edge-flip="below"]{top:calc(100% + 4px);}' +
           '@keyframes bzPulse{0%,100%{opacity:1;}50%{opacity:0.45;}}' +
           '@keyframes bzRipple{0%{transform:translate(-50%,-50%) scale(0.4);opacity:0.95;}100%{transform:translate(-50%,-50%) scale(2.6);opacity:0;}}';
         (doc.head || doc.documentElement).appendChild(style);
@@ -1340,6 +1357,10 @@
 
           const tag = doc.createElement('span');
           tag.setAttribute('data-bz-overlay', 'cognitive-tag');
+          if (node.rect.y < 28) {
+            tag.setAttribute('data-edge-flip', 'below');
+            tag.style.top = 'calc(100% + 4px)';
+          }
           tag.textContent =
             isClipped && isJargon
               ? 'JARGON · CLIPPED'
@@ -1427,6 +1448,13 @@
         focusRing.style.height = activeNode.rect.height + 6 + 'px';
         const pillEl = focusRing.querySelector('[data-bz-overlay="focus-pill"]');
         if (pillEl) {
+          if (activeNode.rect.y < 28) {
+            pillEl.setAttribute('data-edge-flip', 'below');
+            pillEl.style.top = 'calc(100% + 4px)';
+          } else {
+            pillEl.removeAttribute('data-edge-flip');
+            pillEl.style.top = '';
+          }
           const labelName = activeNode.accessible_name || activeNode.visible_text || '(unlabeled)';
           pillEl.textContent =
             'FOCUS ' +

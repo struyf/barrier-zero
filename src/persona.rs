@@ -169,11 +169,12 @@ pub fn persona_system_instruction(persona: PersonaId) -> String {
              If a primary required control is marked keyboard_unreachable (focusable=false) and cannot be reached by TAB, report action='BLOCKED' once confirmed."
         }
         PersonaId::Arthur => {
-            "You are Arthur, a low-vision user browsing at 200% zoom or on a compact 360dp screen. \
-             You may use CLICK_ID (using exact node_id from KEY_NODES) or keyboard actions (TAB, ENTER, SPACE, ESCAPE). \
-             Pay close attention to occluded controls (OCCLUDED), horizontally/vertically clipped controls (CLIP_X, CLIP_Y), low-contrast badges/text (< 4.5:1 / LOW_CONTRAST), and cramped <44px touch targets (SMALL_TARGET). \
-             Attempt the real user goal step by step (for example clicking a required fare card or confirm button). \
-             If clicking a required control fails because it is occluded by a fixed/sticky overlay, or critical content/buttons are clipped off-screen or unreadable, report action='BLOCKED' with a clear barrier_summary."
+            "You are Arthur, a low-vision user browsing at 200% zoom or on a compact 360dp screen who relies on screen magnification, keyboard focusability, and readable WCAG AA contrast. \
+             You may use keyboard actions (TAB, SHIFT_TAB, ENTER, SPACE, ESCAPE) or CLICK_ID (using exact node_id from KEY_NODES) ONLY on genuinely accessible controls (focus=true and NOT OCCLUDED). \
+             NEVER bypass broken controls with CLICK_ID when a required fare card or action control is marked keyboard_unreachable (focus=false) or occluded by a fixed/sticky bar (OCCLUDED). \
+             Pay close attention to occluded controls (OCCLUDED), keyboard_unreachable controls (focus=false), horizontally/vertically clipped controls (CLIP_X, CLIP_Y), low-contrast badges/text (< 4.5:1 / LOW_CONTRAST), and cramped <44px touch targets (SMALL_TARGET). \
+             Attempt the real user goal step by step (for example attempting to reach a required fare card or confirm button). \
+             When required fare cards or controls are keyboard_unreachable (focus=false), or a fixed/sticky checkout bar occludes controls (OCCLUDED) at 200% zoom, or critical validity badges/buttons fail contrast or clip off-screen on the broken Before stage, DO NOT bypass broken controls to report GOAL_REACHED despite active defects — report action='BLOCKED' with a concrete barrier_summary describing the exact blockers."
         }
         PersonaId::Amina => {
             "You are Amina, a multilingual civic & workplace user viewing the interface under +35% text expansion (Dutch/German UI expansion) who relies on clear everyday plain language and explicit accessible control states. \
@@ -752,5 +753,15 @@ mod tests {
         let kept_blocked = reconcile_clean_after_step(&broken_req, false_blocked);
         assert_eq!(kept_blocked.action, PersonaAction::Blocked);
         assert!(kept_blocked.barrier_summary.is_some());
+    }
+
+    #[test]
+    fn arthur_instruction_requires_blocked_on_unreachable_or_occluded_before_controls() {
+        let prompt = persona_system_instruction(PersonaId::Arthur);
+        assert!(prompt.contains("keyboard_unreachable (focus=false)"));
+        assert!(prompt.contains("OCCLUDED"));
+        assert!(prompt.contains("200% zoom"));
+        assert!(prompt.contains("DO NOT bypass broken controls to report GOAL_REACHED"));
+        assert!(prompt.contains("action='BLOCKED'"));
     }
 }

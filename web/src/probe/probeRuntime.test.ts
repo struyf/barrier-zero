@@ -730,4 +730,136 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
 
     probe.destroy();
   });
+
+  it('expands i18n text using English UI words at word boundaries while skipping pure numeric/counter nodes', () => {
+    const html = `<!doctype html><html><body>
+      <nav class="roster-nav">
+        <button id="tab-schedule" class="nav-tab" type="button">My Shift Schedule</button>
+        <button id="tab-swaps" class="nav-tab" type="button">Swap Marketplace</button>
+      </nav>
+      <ol>
+        <li id="step-1">1</li>
+        <li id="step-2">2</li>
+        <li id="step-3">3</li>
+      </ol>
+      <main>
+        <h1 id="page-title">Shift Swap &amp; Coverage Board</h1>
+        <label id="pref-label">Weekend swap availability</label>
+        <strong id="hours-counter">32h / 40h</strong>
+        <strong id="euro-amount">€180</strong>
+      </main>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'desktop' });
+
+    const origTitle = doc.getElementById('page-title')!.textContent!;
+    const origLabel = doc.getElementById('pref-label')!.textContent!;
+    const origTab = doc.getElementById('tab-schedule')!.textContent!;
+
+    probe.applyViewportMode('i18n_expand_35');
+
+    const expTitle = doc.getElementById('page-title')!.textContent!;
+    const expLabel = doc.getElementById('pref-label')!.textContent!;
+    const expTab = doc.getElementById('tab-schedule')!.textContent!;
+    const allExpanded = `${expTitle} ${expLabel} ${expTab}`;
+
+    // Must never contain Dutch expansion words or truncated 1-letter fragments
+    for (const dutch of ['beschikbaarheid', 'bevestiging', 'aanvraag', 'instelling', 'overzicht']) {
+      expect(allExpanded.toLowerCase()).not.toContain(dutch);
+    }
+    expect(expTitle).not.toMatch(/·\s+[a-z]{1,2}$/i);
+    expect(expLabel).not.toMatch(/·\s+[a-z]{1,2}$/i);
+    expect(expTab).not.toMatch(/·\s+[a-z]{1,2}$/i);
+
+    // Must expand headings, labels, and nav tabs cleanly by >= 25-35% with whole English UI words
+    const englishTokens = /\b(confirmation|preferences|availability|overview|schedule)\b/;
+    expect(expTitle.length).toBeGreaterThanOrEqual(Math.ceil(origTitle.length * 1.35));
+    expect(expLabel.length).toBeGreaterThanOrEqual(Math.ceil(origLabel.length * 1.35));
+    expect(expTab.length).toBeGreaterThanOrEqual(Math.ceil(origTab.length * 1.35));
+    expect(expTitle).toMatch(englishTokens);
+    expect(expLabel).toMatch(englishTokens);
+    expect(expTab).toMatch(englishTokens);
+
+    // Pure numeric, step, counter, and currency nodes must never be corrupted
+    expect(doc.getElementById('step-1')!.textContent).toBe('1');
+    expect(doc.getElementById('step-2')!.textContent).toBe('2');
+    expect(doc.getElementById('step-3')!.textContent).toBe('3');
+    expect(doc.getElementById('hours-counter')!.textContent).toBe('32h / 40h');
+    expect(doc.getElementById('euro-amount')!.textContent).toBe('€180');
+
+    // Switching back to desktop restores exact original strings
+    probe.applyViewportMode('desktop');
+    expect(doc.getElementById('page-title')!.textContent).toBe(origTitle);
+    expect(doc.getElementById('pref-label')!.textContent).toBe(origLabel);
+    expect(doc.getElementById('tab-schedule')!.textContent).toBe(origTab);
+
+    probe.destroy();
+  });
+
+  it('flips focus-pill and cognitive-tag below controls when rect.y < 28 and places cognitive-banner at bottom-left', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <header>
+        <button id="top-nav-btn" type="button" style="white-space:nowrap;overflow:hidden;background:#1d4ed8;color:#ffffff;">Coverage Policy Overflow</button>
+      </header>
+      <main>
+        <p id="lower-jargon" style="background:#ffffff;color:#0f172a;">
+          Pursuant to Ordinance 44-B, provisional disbursement requires antecedent solvency attestation.
+        </p>
+        <button id="lower-submit" type="button" style="background:#1d4ed8;color:#ffffff;">Submit Request</button>
+      </main>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 360, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 600, configurable: true });
+
+    const topNav = doc.getElementById('top-nav-btn') as HTMLButtonElement;
+    const lowerJargon = doc.getElementById('lower-jargon')!;
+    const lowerSubmit = doc.getElementById('lower-submit') as HTMLButtonElement;
+
+    mockRect(topNav, { left: 240, top: 8, width: 160, height: 34 }); // y=8 (<28) and clipped_x
+    mockRect(lowerJargon, { left: 16, top: 120, width: 328, height: 56 }); // y=120 (>=28)
+    mockRect(lowerSubmit, { left: 16, top: 220, width: 180, height: 48 }); // y=220 (>=28)
+
+    const probe = createProbeInWindow(win, doc, {
+      showOverlays: true,
+      empathyLens: 'cognitive_friction',
+    });
+
+    // Focus top bar control (y=8 < 28) -> focus-pill and top cognitive-tag flip below
+    topNav.focus();
+    probe.runProbe();
+
+    const styleEl = doc.querySelector('style[data-bz-overlay="styles"]')!;
+    expect(styleEl.textContent).toContain('[data-bz-overlay="cognitive-banner"]{position:fixed;bottom:10px;left:10px;');
+
+    const overlayRoot = doc.getElementById('bz-overlay-root')!;
+    const focusPillTop = overlayRoot.querySelector<HTMLElement>('[data-bz-overlay="focus-pill"]')!;
+    expect(focusPillTop.getAttribute('data-edge-flip')).toBe('below');
+    expect(focusPillTop.style.top).toBe('calc(100% + 4px)');
+
+    const cogTags = Array.from(
+      overlayRoot.querySelectorAll<HTMLElement>('[data-bz-overlay="cognitive-tag"]')
+    );
+    const clippedTag = cogTags.find((el) => el.textContent === 'CLIPPED OVERFLOW')!;
+    const jargonTag = cogTags.find((el) => el.textContent === 'BUREAUCRATIC JARGON')!;
+    expect(clippedTag.getAttribute('data-edge-flip')).toBe('below');
+    expect(clippedTag.style.top).toBe('calc(100% + 4px)');
+    expect(jargonTag.hasAttribute('data-edge-flip')).toBe(false);
+    expect(jargonTag.style.top).toBe('');
+
+    // Move focus to lower control (y=220 >= 28) -> reused focus-pill resets back above the ring
+    lowerSubmit.focus();
+    probe.runProbe();
+    const focusPillLower = overlayRoot.querySelector<HTMLElement>('[data-bz-overlay="focus-pill"]')!;
+    expect(focusPillLower.hasAttribute('data-edge-flip')).toBe(false);
+    expect(focusPillLower.style.top).toBe('');
+
+    probe.destroy();
+  });
 });

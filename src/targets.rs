@@ -69,22 +69,22 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
     .civic-header {
       background: #102a43;
       color: #f8fafc;
-      padding: 10px 16px;
+      padding: 6px 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
       border-bottom: 3px solid #2563eb;
     }
-    .civic-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 0.92rem; min-width: 0; }
+    .civic-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 0.9rem; min-width: 0; }
     .civic-crest {
-      width: 26px; height: 26px; border-radius: 6px; background: #2563eb;
-      display: inline-grid; place-items: center; font-size: 0.72rem; font-weight: 800; color: #fff; flex-shrink: 0;
+      width: 24px; height: 24px; border-radius: 6px; background: #2563eb;
+      display: inline-grid; place-items: center; font-size: 0.7rem; font-weight: 800; color: #fff; flex-shrink: 0;
     }
     .header-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .header-link {
       background: #1e3a5f; color: #e2e8f0; border: 1px solid #33557f; border-radius: 6px;
-      padding: 6px 10px; font-size: 0.76rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+      padding: 5px 10px; font-size: 0.75rem; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
     .icon-btn {
       width: 32px; height: 32px; border-radius: 6px; border: 1px solid #486581;
@@ -95,53 +95,53 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
       background: #f8fafc; color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
     }
     .dept-strip {
-      background: #e2e8f0; border-bottom: 1px solid #cbd5e1; padding: 6px 16px; font-size: 0.75rem; color: #1e293b;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px;
+      background: #e2e8f0; border-bottom: 1px solid #cbd5e1; padding: 4px 14px; font-size: 0.73rem; color: #1e293b;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px;
     }
     .dept-tag { font-weight: 700; color: #0f172a; }
     .step-bar {
-      margin: 0; padding: 8px 16px; list-style: none; background: #fff; border-bottom: 1px solid #dbe2ea;
-      display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 0.76rem; color: #334155;
+      margin: 0; padding: 5px 14px; list-style: none; background: #fff; border-bottom: 1px solid #dbe2ea;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 0.74rem; color: #334155;
     }
-    .step-item { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .step-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
     .step-num {
-      width: 20px; height: 20px; border-radius: 999px; display: inline-grid; place-items: center;
-      font-size: 0.7rem; font-weight: 700; background: #e2e8f0; color: #1e293b; flex-shrink: 0;
+      width: 18px; height: 18px; border-radius: 999px; display: inline-grid; place-items: center;
+      font-size: 0.68rem; font-weight: 700; background: #e2e8f0; color: #1e293b; flex-shrink: 0;
     }
     .step-item.done .step-num { background: #047857; color: #fff; }
     .step-item.active { color: #1e3a8a; }
     .step-item.active .step-num { background: #1d4ed8; color: #fff; }
-    main { width: 100%; max-width: 960px; margin: 0 auto; padding: 16px 16px 24px; flex: 1; }
-    .portal-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+    main { width: 100%; max-width: 960px; margin: 0 auto; padding: 10px 14px 12px; flex: 1; }
+    .portal-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 12px; align-items: start; }
     @media (max-width: 520px) { .portal-grid { grid-template-columns: 1fr; } }
     .case-banner, .info-aside {
-      background: #fff; border: 1px solid #d9e2ec; border-radius: 10px; padding: 14px 16px;
+      background: #fff; border: 1px solid #d9e2ec; border-radius: 10px; padding: 11px 14px;
       box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05); min-width: 0;
     }
-    h1 { margin: 0 0 6px; font-size: 1.08rem; color: #102a43; }
+    h1 { margin: 0 0 5px; font-size: 1.02rem; line-height: 1.25; color: #102a43; }
     .legal-notice {
-      margin: 0 0 12px; font-size: 0.8rem; color: #334e68; background: #f0f4f8;
-      border-left: 3px solid #2563eb; padding: 8px 10px; border-radius: 4px;
+      margin: 0 0 8px; font-size: 0.78rem; line-height: 1.38; color: #334e68; background: #f0f4f8;
+      border-left: 3px solid #2563eb; padding: 6px 10px; border-radius: 4px;
     }
-    .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+    .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
     @media (max-width: 420px) { .field-grid { grid-template-columns: 1fr; } }
-    label { display: block; font-size: 0.76rem; font-weight: 600; color: #243b53; margin-bottom: 4px; }
+    label { display: block; font-size: 0.75rem; font-weight: 600; color: #243b53; margin-bottom: 3px; }
     input[type="text"], select {
-      width: 100%; padding: 8px 10px; border: 1px solid #bcccdc; border-radius: 6px; font-size: 0.84rem; color: #102a43; background: #fff;
+      width: 100%; padding: 7px 10px; border: 1px solid #bcccdc; border-radius: 6px; font-size: 0.82rem; color: #102a43; background: #fff;
     }
     .upload-strip {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      background: #f8fafc; border: 1px dashed #9fb3c8; border-radius: 8px; padding: 9px 11px; margin-bottom: 12px; font-size: 0.8rem; color: #334e68;
+      background: #f8fafc; border: 1px dashed #9fb3c8; border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; font-size: 0.78rem; color: #334e68;
     }
     .upload-actions { display: flex; align-items: center; gap: 6px; }
-    .cta-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; overflow: hidden; }
+    .cta-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; overflow: hidden; }
     .submit-cta {
       background: #1d4ed8;
       color: #ffffff;
       border: none;
       border-radius: 7px;
-      padding: 10px 14px;
-      font-size: 0.84rem;
+      padding: 9px 14px;
+      font-size: 0.83rem;
       font-weight: 700;
       cursor: pointer;
       white-space: nowrap;
@@ -149,20 +149,20 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
       max-width: 192px;
       flex-shrink: 0;
     }
-    .status-line { font-size: 0.78rem; color: #1e40af; font-weight: 600; }
-    .aside-title { margin: 0 0 8px; font-size: 0.86rem; font-weight: 700; color: #0f172a; }
+    .status-line { font-size: 0.77rem; color: #1e40af; font-weight: 600; }
+    .aside-title { margin: 0 0 6px; font-size: 0.84rem; font-weight: 700; color: #0f172a; }
     .aside-kv {
       display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px;
-      padding: 6px 0; border-bottom: 1px solid #e2e8f0; font-size: 0.77rem; color: #334155;
+      padding: 5px 0; border-bottom: 1px solid #e2e8f0; font-size: 0.75rem; color: #334155;
     }
     .aside-kv strong { color: #0f172a; }
     .aside-note {
-      margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: #f8fafc;
-      border: 1px solid #dbe2ea; font-size: 0.75rem; color: #334155;
+      margin: 8px 0 0; padding: 6px 9px; border-radius: 6px; background: #f8fafc;
+      border: 1px solid #dbe2ea; font-size: 0.73rem; line-height: 1.38; color: #334155;
     }
     .civic-footer {
-      margin-top: auto; background: #e2e8f0; border-top: 1px solid #cbd5e1; padding: 9px 16px; font-size: 0.73rem; color: #334155;
-      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px;
+      margin-top: auto; background: #e2e8f0; border-top: 1px solid #cbd5e1; padding: 6px 14px; font-size: 0.71rem; color: #334155;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
     }
     .modal-backdrop {
       display: none; position: fixed; inset: 0; background: rgba(16, 42, 67, 0.72);

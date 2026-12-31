@@ -1249,4 +1249,243 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('dismisses auto-activated Empathy Lens when Patch stage begins, clears false After Stale badge, and propagates trapped -> escapable focus delta', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            runProbe: () => Promise<ProbeSnapshot>;
+            executeAction: (a: string, id?: string | null) => Promise<unknown>;
+          };
+        }
+      ).beforeBridge;
+      const afterBridge = (
+        app as unknown as {
+          afterBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            mountHtml: (html: string, mode: string, showOverlays: boolean) => Promise<ProbeSnapshot>;
+            executeAction: (a: string, id?: string | null) => Promise<unknown>;
+          };
+        }
+      ).afterBridge;
+
+      const preModalBeforeSnap: ProbeSnapshot = {
+        ...BEFORE_SNAP,
+        modal_trap_detected: false,
+        defects: [
+          { kind: 'unlabeled_control', severity: 'high', node_id: 'bz-9', detail: 'Unlabeled icon' },
+        ],
+      };
+      const trappedBeforeSnap: ProbeSnapshot = {
+        ...BEFORE_SNAP,
+        modal_trap_detected: true,
+      };
+      const cleanAfterSnap: ProbeSnapshot = {
+        ...AFTER_SNAP,
+        nodes: [
+          {
+            node_id: 'bz-1',
+            tag: 'button',
+            role: 'button',
+            accessible_name: 'Submit Application',
+            visible_text: 'Submit Application',
+            tab_index: 0,
+            focusable: true,
+            disabled: false,
+            rect: { x: 10, y: 100, width: 160, height: 48 },
+            clipped_x: false,
+            clipped_y: false,
+            occluded: false,
+            contrast_ratio: 8.2,
+            small_touch_target: false,
+          },
+        ],
+      };
+
+      beforeBridge.lastSnapshot = preModalBeforeSnap;
+      vi.spyOn(beforeBridge, 'runProbe').mockResolvedValue(preModalBeforeSnap);
+      vi.spyOn(afterBridge, 'mountHtml').mockImplementation(async () => {
+        afterBridge.lastSnapshot = cleanAfterSnap;
+        return cleanAfterSnap;
+      });
+      vi.spyOn(afterBridge, 'executeAction').mockResolvedValue({
+        ok: true,
+        action: 'CLICK_ID',
+        effect: 'Clicked bz-1 ("Submit Application").',
+        previous_node_id: null,
+        active_node_id: 'bz-1',
+        modal_trap_detected: false,
+        snapshot: {
+          ...cleanAfterSnap,
+          active_node_id: 'bz-1',
+          visible_copy_sample: 'Application submitted — Reference #MH-2026-4091',
+        },
+      });
+
+      let empathyDuringBeforePersona = false;
+      let empathyWhenPatchStarted = true;
+      let triageCallCount = 0;
+
+      const preModalBeforeTriage: TriageResponse = {
+        ...BEFORE_TRIAGE,
+        answers: {
+          ...BEFORE_TRIAGE.answers,
+          focus_escapability: {
+            type: 'choice',
+            choice: 'escapable',
+            confidence: 0.92,
+            probabilities: { trapped: 0.08, escapable: 0.92 },
+          },
+        },
+      };
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/triage')) {
+          triageCallCount += 1;
+          const body = triageCallCount === 1 ? preModalBeforeTriage : AFTER_TRIAGE;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => body,
+          } as unknown as Response;
+        }
+        if (url.endsWith('/api/remediate')) {
+          // Verify Empathy Lens was already turned OFF when Patch stage started (before patch returns)
+          empathyWhenPatchStarted = app.isEmpathyLensActive();
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => SAMPLE_REMEDIATION,
+          } as unknown as Response;
+        }
+        if (url.endsWith('/api/persona/step')) {
+          // On Before stage, confirm Empathy Lens is active and Maya hits the modal trap
+          if (triageCallCount === 1) {
+            empathyDuringBeforePersona = app.isEmpathyLensActive();
+            beforeBridge.lastSnapshot = trappedBeforeSnap;
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                interaction_id: 'v1_before_trap',
+                model: 'gemini-helium',
+                latency_ms: 140,
+                action: 'BLOCKED',
+                target_node_id: null,
+                persona_thought: 'Escape failed and Tab loops inside the modal.',
+                spoken_screen_reader: 'Dialog open, trapped.',
+                barrier_summary: 'Modal focus trap blocks keyboard exit.',
+                usage: {
+                  total_tokens: 120,
+                  total_input_tokens: 90,
+                  total_cached_tokens: 0,
+                  total_output_tokens: 30,
+                  total_thought_tokens: 0,
+                },
+              }),
+            } as unknown as Response;
+          }
+
+          // On After stage, execute a clean click and then reach goal
+          const afterCalls = app.getPersonaSession('after').steps.length;
+          if (afterCalls === 0) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                interaction_id: 'v1_after_1',
+                model: 'gemini-helium',
+                latency_ms: 120,
+                action: 'CLICK_ID',
+                target_node_id: 'bz-1',
+                persona_thought: 'Activating the reachable Submit Application button.',
+                spoken_screen_reader: 'Button, Submit Application.',
+                barrier_summary: null,
+                usage: {
+                  total_tokens: 110,
+                  total_input_tokens: 80,
+                  total_cached_tokens: 0,
+                  total_output_tokens: 30,
+                  total_thought_tokens: 0,
+                },
+              }),
+            } as unknown as Response;
+          }
+
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              interaction_id: 'v1_after_2',
+              model: 'gemini-helium',
+              latency_ms: 110,
+              action: 'GOAL_REACHED',
+              target_node_id: null,
+              persona_thought: 'Submitted cleanly with 0 defects.',
+              spoken_screen_reader: 'Application submitted.',
+              barrier_summary: null,
+              usage: {
+                total_tokens: 100,
+                total_input_tokens: 75,
+                total_cached_tokens: 0,
+                total_output_tokens: 25,
+                total_thought_tokens: 0,
+              },
+            }),
+          } as unknown as Response;
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      }) as unknown as typeof fetch;
+
+      const finalDemo = await app.runFullClosedLoopDemo();
+
+      expect(finalDemo.phase).toBe('completed');
+      // 1. Empathy Lens was auto-activated during Simulate (Before) and dismissed as soon as Patch started
+      expect(empathyDuringBeforePersona).toBe(true);
+      expect(empathyWhenPatchStarted).toBe(false);
+      expect(app.isEmpathyLensActive()).toBe(false);
+
+      // 2. After Rubric Scores must NOT show false "Stale · Re-run" badge after verified 0-defect After persona completion
+      const triagePanelText = root.querySelector('#triage-slot')?.textContent ?? '';
+      expect(triagePanelText).not.toContain('Stale · Re-run');
+
+      // 3. Before modal trap confirmed by Maya propagates trapped -> escapable into Rubric Scores and Closed-Loop Proof
+      expect(app.getTriageResult('before')?.answers.focus_escapability.choice).toBe('trapped');
+      expect(triagePanelText).toContain('trapped → escapable');
+      expect(app.getRemediationState().verification?.beforeFocusChoice).toBe('trapped');
+      expect(app.getRemediationState().verification?.afterFocusChoice).toBe('escapable');
+      expect(root.querySelector('#remediation-slot')?.textContent).toContain('trapped');
+      expect(finalDemo.summaryMetrics.beforeFocus).toBe('trapped');
+      expect(finalDemo.summaryMetrics.afterFocus).toBe('escapable');
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.fetch = prevFetch;
+      dom.window.close();
+    }
+  });
 });

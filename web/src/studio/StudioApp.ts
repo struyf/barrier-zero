@@ -317,6 +317,7 @@ export class StudioApp {
   private viewportMode: ViewportMode = 'desktop';
   private overlaysEnabled = false;
   private empathyLensActive = false;
+  private empathyLensAutoActivated = false;
   private showManualControls = false;
   private afterIsPlaceholder = true;
   private keystrokeHudTimers: Record<StageSlot, number | null> = { before: null, after: null };
@@ -359,6 +360,10 @@ export class StudioApp {
   private triageState: Record<StageSlot, TriageSlotState> = {
     before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
     after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
+  };
+  private triageSnapshotSignatures: Record<StageSlot, string | null> = {
+    before: null,
+    after: null,
   };
   private personaSlot: StageSlot = 'before';
   private selectedPersona: PersonaId = 'maya';
@@ -621,6 +626,7 @@ export class StudioApp {
 
   cancelActiveRuns(): void {
     this.runToken += 1;
+    this.empathyLensAutoActivated = false;
     if (this.quickDemoAbortController) {
       this.quickDemoAbortController.abort();
       this.quickDemoAbortController = null;
@@ -715,8 +721,15 @@ export class StudioApp {
               this.setDrawerTab('rubrics');
             } else if (next.activeStageId === 'persona_before') {
               this.setDrawerTab('agent');
-              this.setEmpathyLens(true);
+              if (!this.empathyLensActive) {
+                this.empathyLensAutoActivated = true;
+                this.setEmpathyLens(true);
+              }
             } else if (next.activeStageId === 'patch') {
+              if (this.empathyLensAutoActivated && this.empathyLensActive) {
+                this.empathyLensAutoActivated = false;
+                this.setEmpathyLens(false);
+              }
               this.setDrawerTab('diff');
             }
           }
@@ -744,18 +757,29 @@ export class StudioApp {
         },
         runPersonaBefore: async (sig) => {
           this.personaSlot = 'before';
-          this.setEmpathyLens(true);
+          if (!this.empathyLensActive) {
+            this.empathyLensAutoActivated = true;
+            this.setEmpathyLens(true);
+          }
           const session = await this.runPersona('before', {
             resetBeforeRun: true,
             stepDelayMs: 300,
             externalSignal: sig,
           });
+          if (this.empathyLensAutoActivated && this.empathyLensActive) {
+            this.empathyLensAutoActivated = false;
+            this.setEmpathyLens(false);
+          }
           if (session.status === 'error') {
             throw new Error(session.error ?? 'Autonomous persona step failed.');
           }
           return session;
         },
         runPatchAndMount: async (sig) => {
+          if (this.empathyLensAutoActivated && this.empathyLensActive) {
+            this.empathyLensAutoActivated = false;
+            this.setEmpathyLens(false);
+          }
           const beforeSnap = this.getSnapshot('before');
           if (!beforeSnap) {
             throw new Error('Before stage probe snapshot unavailable for remediation.');
@@ -1065,6 +1089,20 @@ export class StudioApp {
     if (token !== this.runToken || signal.aborted) return;
 
     const afterSnap = this.getSnapshot('after');
+    this.propagateConfirmedBeforeTrap(this.personaState.before);
+    if (
+      afterSnap &&
+      afterSnap.defects.length === 0 &&
+      !afterSnap.modal_trap_detected &&
+      this.triageState.after.result
+    ) {
+      this.triageState.after = {
+        ...this.triageState.after,
+        stale: false,
+      };
+      this.triageSnapshotSignatures.after = this.buildTriageSnapshotSignature(afterSnap);
+    }
+
     const verification = computeVerificationSummary({
       beforeSnap: this.getSnapshot('before'),
       afterSnap,
@@ -1094,6 +1132,7 @@ export class StudioApp {
     if (afterSnap) {
       this.renderStageTelemetry('after', afterSnap);
     }
+    this.renderTriagePanel();
     this.renderTtsPanel();
     this.renderRemediationPanel();
     this.renderInspector();
@@ -1171,6 +1210,10 @@ export class StudioApp {
     try {
       const finalState = await runPersonaSessionLoop(initialSession, driver);
       this.personaState[slot] = finalState;
+      if (slot === 'before') {
+        this.propagateConfirmedBeforeTrap(finalState);
+        this.renderTriagePanel();
+      }
       this.renderPersonaPanel();
       this.announcePersonaOutcome(slot, finalState);
       return finalState;
@@ -1276,6 +1319,7 @@ export class StudioApp {
         result: res,
         evaluated_at: nowStamp(),
       };
+      this.triageSnapshotSignatures[slot] = this.buildTriageSnapshotSignature(snap);
 
       const focusLabel = res.answers.focus_escapability.choice ?? 'unknown';
       const clipScore = (res.answers.visual_clipping.score ?? 0).toFixed(2);
@@ -1431,7 +1475,7 @@ export class StudioApp {
     const bridge = slot === 'before' ? this.beforeBridge : this.afterBridge;
     const result = await bridge.executeAction(action, targetNodeId ?? null);
     this.renderStageTelemetry(slot, result.snapshot);
-    this.markTriageStale(slot);
+    this.syncTriageStaleFromSnapshot(slot, result.snapshot);
     this.syncTtsTranscripts();
     this.renderTriagePanel();
     this.renderTtsPanel();
@@ -2396,6 +2440,7 @@ export class StudioApp {
     });
 
     this.mustQuery<HTMLButtonElement>('#empathy-lens-btn').addEventListener('click', () => {
+      this.empathyLensAutoActivated = false;
       this.setEmpathyLens(!this.empathyLensActive);
       const mode = this.getEffectiveEmpathyLensMode();
       this.announce(
@@ -2790,7 +2835,69 @@ export class StudioApp {
       before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
       after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
     };
+    this.triageSnapshotSignatures = {
+      before: null,
+      after: null,
+    };
     this.renderTriagePanel();
+  }
+
+  private buildTriageSnapshotSignature(snap: ProbeSnapshot): string {
+    const defectKeys = snap.defects
+      .map((d) => `${d.kind}:${d.severity}:${d.node_id ?? ''}`)
+      .sort()
+      .join('|');
+    return `${snap.viewport_mode}#${snap.modal_trap_detected ? 'trap' : 'ok'}#${snap.nodes.length}#${defectKeys}`;
+  }
+
+  private syncTriageStaleFromSnapshot(slot: StageSlot, snap: ProbeSnapshot): void {
+    if (!this.triageState[slot].result) return;
+    const baseline = this.triageSnapshotSignatures[slot];
+    if (!baseline) {
+      this.markTriageStale(slot);
+      return;
+    }
+    const nextSig = this.buildTriageSnapshotSignature(snap);
+    const shouldBeStale = nextSig !== baseline;
+    if (this.triageState[slot].stale !== shouldBeStale) {
+      this.triageState[slot] = {
+        ...this.triageState[slot],
+        stale: shouldBeStale,
+      };
+    }
+  }
+
+  private propagateConfirmedBeforeTrap(session: PersonaSessionState): void {
+    const beforeSnap = this.getSnapshot('before');
+    const confirmedTrap =
+      Boolean(beforeSnap?.modal_trap_detected) ||
+      session.steps.some((step) => step.modal_trap_detected);
+    if (!confirmedTrap) return;
+
+    const existing = this.triageState.before.result;
+    if (!existing) return;
+    if (existing.answers.focus_escapability.choice === 'trapped') return;
+
+    const prevFocus = existing.answers.focus_escapability;
+    this.triageState.before = {
+      ...this.triageState.before,
+      result: {
+        ...existing,
+        answers: {
+          ...existing.answers,
+          focus_escapability: {
+            ...prevFocus,
+            choice: 'trapped',
+            confidence: Math.max(prevFocus.confidence ?? 0, 0.99),
+            probabilities: {
+              ...prevFocus.probabilities,
+              trapped: 0.99,
+              escapable: 0.01,
+            },
+          },
+        },
+      },
+    };
   }
 
   private markTriageStale(slot: StageSlot): void {

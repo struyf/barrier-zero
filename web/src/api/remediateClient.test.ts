@@ -343,6 +343,43 @@ describe('remediateClient', () => {
     });
     expect(partial.resolved).toBe(false);
     expect(partial.headline).toContain('Partial Patch');
+
+    // Propagates beforeFocusChoice = 'trapped' when Before persona confirmed modal_trap_detected
+    // even if initial pre-modal Before triage scored focus_escapability = 'escapable'
+    const preModalEscapableTriage: TriageResponse = {
+      ...SAMPLE_BEFORE_TRIAGE,
+      answers: {
+        ...SAMPLE_BEFORE_TRIAGE.answers,
+        focus_escapability: {
+          type: 'choice',
+          choice: 'escapable',
+          confidence: 0.91,
+          probabilities: { trapped: 0.09, escapable: 0.91 },
+        },
+      },
+    };
+    const trapProvenByPersona = computeVerificationSummary({
+      beforeSnap: { ...SAMPLE_BEFORE_SNAP, modal_trap_detected: false },
+      afterSnap: SAMPLE_AFTER_SNAP,
+      beforeTriage: preModalEscapableTriage,
+      afterTriage: SAMPLE_AFTER_TRIAGE,
+      beforePersona: {
+        ...createInitialPersonaSession('maya'),
+        status: 'blocked',
+        steps: [
+          {
+            ...fakeSteps[0],
+            action: 'ESCAPE',
+            modal_trap_detected: true,
+          },
+        ],
+      },
+      afterPersona: { ...createInitialPersonaSession('maya'), status: 'goal_reached' },
+    });
+    expect(trapProvenByPersona.beforeTrap).toBe(true);
+    expect(trapProvenByPersona.beforeFocusChoice).toBe('trapped');
+    expect(trapProvenByPersona.afterFocusChoice).toBe('escapable');
+    expect(trapProvenByPersona.resolved).toBe(true);
   });
 
   it('extracts retryAfterSeconds from 429 remediation responses', async () => {

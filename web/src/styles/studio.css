@@ -3183,6 +3183,21 @@ button:focus-visible,
   border-radius: var(--radius-md);
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
+}
+
+.modal-url-section .url-loader-form,
+#url-loader-form {
+  display: flex;
+  flex: 0 0 auto;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-url-section .url-input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .modal-divider {
@@ -3193,6 +3208,7 @@ button:focus-visible,
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
+  flex: 0 0 auto;
 }
 
 .modal-divider::before,
