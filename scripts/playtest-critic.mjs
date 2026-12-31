@@ -46,13 +46,31 @@ try {
     findings.push('FAIL: Above-the-fold persona selector pills missing.');
   }
 
+  // Check Empathy Lens interactive toggle before run
+  let empathyLensToggleOk = false;
+  const lensBtn = page.locator('#empathy-lens-btn').first();
+  if (await lensBtn.isVisible()) {
+    await lensBtn.click();
+    await page.waitForTimeout(500);
+    const pressedOn = await lensBtn.getAttribute('aria-pressed');
+    await page.screenshot({ path: path.join(OUT_DIR, '01b-empathy-lens.png') });
+    await lensBtn.click();
+    await page.waitForTimeout(300);
+    const pressedOff = await lensBtn.getAttribute('aria-pressed');
+    empathyLensToggleOk = pressedOn === 'true' && pressedOff === 'false';
+    if (!empathyLensToggleOk) {
+      findings.push(`FAIL: Empathy Lens toggle did not flip aria-pressed cleanly (on=${pressedOn}, off=${pressedOff}).`);
+    }
+  } else {
+    findings.push('FAIL: #empathy-lens-btn not visible in Before stage header.');
+  }
+
   console.log('[CRITIC] Clicking Simulate & Fix...');
   const t0 = Date.now();
   const simBtn = page.getByRole('button', { name: /Simulate & Fix/i }).first();
   await simBtn.click();
 
-  // Mid-run snapshot after 6s to verify live progress and thought pill
-  await page.waitForTimeout(6000);
+  await page.waitForTimeout(7000);
   await page.screenshot({ path: path.join(OUT_DIR, '02-mid-run.png') });
 
   try {
@@ -90,7 +108,6 @@ try {
   const hasFocusTrapAfter = /Patched via[\s\S]{0,160}FOCUS TRAP/i.test(afterText);
   const hasZeroDefectsAfter = /Patched via[\s\S]{0,160}0 defects/i.test(afterText);
 
-  // Check Code Diff tab for persona status (BLOCKED -> GOAL REACHED)
   let personaDeltaLine = null;
   const diffTab = page.getByRole('button', { name: /Code Diff/i }).first();
   if (await diffTab.isVisible()) {
@@ -117,7 +134,6 @@ try {
     findings.push(`FAIL: Failed API requests: ${failedRequests.join(' | ')}`);
   }
 
-  // Check on-demand TTS feedback
   let ttsFeedbackOk = false;
   const hearBeforeBtn = page.getByRole('button', { name: /Hear Blind User \(Before\)/i }).first();
   if (await hearBeforeBtn.isVisible()) {
@@ -135,6 +151,7 @@ try {
   const report = {
     passed: findings.length === 0,
     elapsedSec,
+    empathyLensToggleOk,
     hasFixedVerified,
     hasPartialFix,
     hasZeroDefectsAfter,
@@ -147,6 +164,7 @@ try {
     topLines,
     screenshots: [
       path.join(OUT_DIR, '01-initial.png'),
+      path.join(OUT_DIR, '01b-empathy-lens.png'),
       path.join(OUT_DIR, '02-mid-run.png'),
       path.join(OUT_DIR, '03-after-run.png'),
     ],
