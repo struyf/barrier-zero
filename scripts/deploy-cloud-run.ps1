@@ -43,7 +43,7 @@ try {
 }
 
 Write-Host "[DEPLOY] Uitrollen naar Google Cloud Run ($ServiceName in $Region)..." -ForegroundColor Cyan
-$envVars = "GEMINI_API_KEY=${apiKey},GEMINI_REASONING_MODEL=gemini-helium,GEMINI_ESCALATION_MODEL=gemini-4-neon,GEMINI_DECISION_MODEL=gemini-decision-2,GEMINI_TTS_MODEL=gemini-3.8-flash-tts"
+$envVars = "GEMINI_API_KEY=${apiKey},GEMINI_REASONING_MODEL=gemini-helium,GEMINI_ESCALATION_MODEL=gemini-4-neon,GEMINI_DECISION_MODEL=gemini-decision-2,GEMINI_TTS_MODEL=gemini-3.8-flash-tts,RATE_LIMIT_PER_MIN=90"
 $deployArgs = @(
     'run', 'deploy', $ServiceName,
     "--project=$ProjectId",
@@ -52,7 +52,7 @@ $deployArgs = @(
     '--platform=managed',
     '--allow-unauthenticated',
     '--port=8080',
-    '--memory=256Mi',
+    '--memory=512Mi',
     '--cpu=1',
     '--min-instances=0',
     '--max-instances=3',
