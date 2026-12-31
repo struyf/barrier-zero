@@ -1,0 +1,183 @@
+export type ViewportMode =
+  | 'desktop'
+  | 'mobile_360'
+  | 'zoom_200'
+  | 'i18n_expand_35';
+
+export type StageSlot = 'before' | 'after';
+
+export type DefectSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export type DefectKind =
+  | 'focus_trap'
+  | 'unlabeled_control'
+  | 'keyboard_unreachable'
+  | 'occluded_control'
+  | 'clipped_content'
+  | 'low_contrast'
+  | 'small_touch_target'
+  | 'missing_aria_state';
+
+export interface ProbeRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ProbeNode {
+  node_id: string;
+  tag: string;
+  role: string;
+  accessible_name: string;
+  visible_text: string;
+  tab_index: number;
+  focusable: boolean;
+  disabled: boolean;
+  rect: ProbeRect;
+  clipped_x: boolean;
+  clipped_y: boolean;
+  occluded: boolean;
+  contrast_ratio: number | null;
+  small_touch_target: boolean;
+}
+
+export interface ProbeDefect {
+  kind: DefectKind;
+  severity: DefectSeverity;
+  node_id: string | null;
+  detail: string;
+}
+
+export interface ProbeSnapshot {
+  viewport_mode: ViewportMode;
+  viewport_width: number;
+  viewport_height: number;
+  active_node_id: string | null;
+  modal_trap_detected: boolean;
+  nodes: ProbeNode[];
+  defects: ProbeDefect[];
+  visible_copy_sample: string;
+}
+
+export type ProbeActionType =
+  | 'TAB'
+  | 'SHIFT_TAB'
+  | 'ENTER'
+  | 'SPACE'
+  | 'ESCAPE'
+  | 'CLICK_ID';
+
+export type AgentActionType = ProbeActionType | 'GOAL_REACHED' | 'BLOCKED';
+
+export interface ActionRequest {
+  action: ProbeActionType;
+  target_node_id?: string | null;
+}
+
+export interface ActionExecutionResult {
+  ok: boolean;
+  action: ProbeActionType;
+  effect: string;
+  previous_node_id: string | null;
+  active_node_id: string | null;
+  modal_trap_detected: boolean;
+  snapshot: ProbeSnapshot;
+}
+
+export interface HealthModels {
+  reasoning: string;
+  escalation: string;
+  decision: string;
+  tts: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  service: string;
+  version: string;
+  gemini_key_configured: boolean;
+  rate_limit_per_min?: number;
+  active_rate_limit_buckets?: number;
+  models: HealthModels;
+}
+
+export interface TargetAppSummary {
+  id: string;
+  title: string;
+  category: string;
+  default_persona: 'maya' | 'arthur' | 'amina';
+  user_goal: string;
+  naive_linter_score: number;
+  html: string;
+}
+
+export interface StudioActionLogEntry {
+  id: string;
+  timestamp: string;
+  slot: StageSlot;
+  action: ProbeActionType | 'PROBE' | 'VIEWPORT';
+  effect: string;
+  previous_node_id: string | null;
+  active_node_id: string | null;
+  modal_trap_detected: boolean;
+  defect_count: number;
+}
+
+export type HostToIframeMessage =
+  | {
+      type: 'BZ_RUN_PROBE';
+      channel_id: string;
+      request_id: string;
+      show_overlays: boolean;
+    }
+  | {
+      type: 'BZ_EXEC_ACTION';
+      channel_id: string;
+      request_id: string;
+      action: ProbeActionType;
+      target_node_id?: string | null;
+      show_overlays: boolean;
+    }
+  | {
+      type: 'BZ_SET_VIEWPORT_MODE';
+      channel_id: string;
+      request_id: string;
+      viewport_mode: ViewportMode;
+      show_overlays: boolean;
+    }
+  | {
+      type: 'BZ_SET_OVERLAYS';
+      channel_id: string;
+      show_overlays: boolean;
+    }
+  | {
+      type: 'BZ_HIGHLIGHT_NODE';
+      channel_id: string;
+      node_id: string | null;
+    };
+
+export type IframeToHostMessage =
+  | {
+      type: 'BZ_PROBE_READY';
+      channel_id: string;
+      snapshot: ProbeSnapshot;
+    }
+  | {
+      type: 'BZ_PROBE_RESULT';
+      channel_id: string;
+      request_id: string;
+      snapshot: ProbeSnapshot;
+    }
+  | {
+      type: 'BZ_ACTION_RESULT';
+      channel_id: string;
+      request_id: string;
+      result: ActionExecutionResult;
+    }
+  | {
+      type: 'BZ_PROBE_ERROR';
+      channel_id: string;
+      request_id?: string;
+      error: string;
+    };
