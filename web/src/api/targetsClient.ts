@@ -165,11 +165,11 @@ export function buildAwaitingRemediationHtml(title: string, userGoal: string): s
   </style>
 </head>
 <body>
-  <main>
-    <span class="tag">After Stage · Ready for Patch</span>
+  <main data-bz-placeholder="awaiting-patch">
+    <span class="tag">After · Waiting for Patch</span>
     <h1>${safeTitle}</h1>
-    <p>Synthesized remediation patches (or custom comparison HTML from the editor drawer) will hot-mount here for side-by-side DOM physics &amp; persona re-verification.</p>
-    <div class="goal-box"><strong>Target Goal:</strong> ${safeGoal}</div>
+    <p>Click <strong>Simulate &amp; Fix</strong> to generate and verify the repaired page here.</p>
+    <div class="goal-box"><strong>User Goal:</strong> ${safeGoal}</div>
   </main>
 </body>
 </html>`;

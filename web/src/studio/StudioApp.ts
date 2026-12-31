@@ -1,4 +1,4 @@
-import { classifyStudioError, isAbortLikeError } from '../api/errorHandling';
+import { classifyStudioError } from '../api/errorHandling';
 import {
   DEFAULT_PERSONA_MAX_STEPS,
   PERSONA_PROFILES,
@@ -23,6 +23,7 @@ import {
   TtsApiError,
   buildScreenReaderTranscript,
   createInitialTtsSlotState,
+  isAwaitingRemediationSnapshot,
   requestScreenReaderTts,
 } from '../api/ttsClient';
 import {
@@ -39,13 +40,15 @@ import { SandboxedStageBridge } from '../probe/stageBridge';
 import {
   createInitialQuickDemoState,
   runClosedLoopDemoSequence,
-  type QuickDemoTtsOutcome,
 } from './demoOrchestrator';
 import { renderPersonaPanelMarkup } from './PersonaPanel';
 import { renderQuickDemoPanelMarkup } from './QuickDemoPanel';
 import { renderRemediationPanelMarkup } from './RemediationPanel';
 import { renderTriagePanelMarkup } from './TriagePanel';
-import { renderTtsProofPanelMarkup } from './TtsProofPanel';
+import {
+  renderLiveCaptionBannerMarkup,
+  renderTtsProofPanelMarkup,
+} from './TtsProofPanel';
 import type {
   ActionExecutionResult,
   ActiveTargetContext,
@@ -130,6 +133,8 @@ export class StudioApp {
   private readonly root: HTMLElement;
   private viewportMode: ViewportMode = 'desktop';
   private showOverlays = true;
+  private showManualControls = false;
+  private afterIsPlaceholder = false;
   private activeDrawerTab: DrawerTab = 'agent';
   private activeTab: InspectorTab = 'defects';
   private inspectorSlot: StageSlot = 'before';
@@ -191,12 +196,16 @@ export class StudioApp {
   private stepAudioUrl: string | null = null;
   private stepAudioStatus: {
     activeKey: string | null;
+    slot: StageSlot | null;
+    transcript: string | null;
     loading: boolean;
     playing: boolean;
     cacheStatus: string | null;
     error: string | null;
   } = {
     activeKey: null,
+    slot: null,
+    transcript: null,
     loading: false,
     playing: false,
     cacheStatus: null,
@@ -236,7 +245,7 @@ export class StudioApp {
 
     await Promise.allSettled([
       this.loadBeforeHtml(DEFAULT_BEFORE_HTML),
-      this.loadAfterHtml(DEFAULT_AFTER_HTML),
+      this.loadAfterHtml(DEFAULT_AFTER_HTML, { isPlaceholder: false }),
     ]);
   }
 
@@ -275,14 +284,18 @@ export class StudioApp {
     this.resetTtsState();
     this.renderQuickDemoPanel();
     this.renderTargetDock();
-    this.updateStageSubtitles(found.title, 'Awaiting remediation patch');
+    this.updateStageSubtitles(found.title, 'Waiting for patch');
 
     const awaitingHtml = buildAwaitingRemediationHtml(found.title, found.user_goal);
     await Promise.allSettled([
       this.loadBeforeHtml(found.html),
-      this.loadAfterHtml(awaitingHtml),
+      this.loadAfterHtml(awaitingHtml, { isPlaceholder: true }),
     ]);
     this.announce(`Loaded showcase target: ${found.title}`);
+  }
+
+  hasMountedAfterPatch(): boolean {
+    return !this.afterIsPlaceholder && this.afterBridge.snapshot !== null;
   }
 
   async loadBeforeHtml(html: string): Promise<ProbeSnapshot> {
@@ -314,16 +327,25 @@ export class StudioApp {
     return snap;
   }
 
-  async loadAfterHtml(html: string): Promise<ProbeSnapshot> {
+  async loadAfterHtml(
+    html: string,
+    options: { isPlaceholder?: boolean } = {}
+  ): Promise<ProbeSnapshot> {
+    this.afterIsPlaceholder = Boolean(options.isPlaceholder);
     const snap = await this.afterBridge.mountHtml(html, this.viewportMode, this.showOverlays);
+    if (!options.isPlaceholder && isAwaitingRemediationSnapshot(snap)) {
+      this.afterIsPlaceholder = true;
+    }
     this.pushLog(
       'after',
       'PROBE',
-      `Mounted After stage (${snap.defects.length} defects detected)`,
+      this.afterIsPlaceholder
+        ? 'After stage waiting for remediation patch'
+        : `Mounted After stage (${snap.defects.length} defects detected)`,
       null,
       snap.active_node_id,
       snap.modal_trap_detected,
-      snap.defects.length
+      this.afterIsPlaceholder ? 0 : snap.defects.length
     );
     this.renderStageTelemetry('after', snap);
     this.markTriageStale('after');
@@ -441,7 +463,7 @@ export class StudioApp {
     this.resetTtsState();
     this.triageSlot = 'before';
     this.personaSlot = 'before';
-    this.updateStageSubtitles(this.activeTarget.title, 'Awaiting remediation patch');
+    this.updateStageSubtitles(this.activeTarget.title, 'Waiting for patch');
     this.renderTriagePanel();
     this.renderPersonaPanel();
     this.renderRemediationPanel();
@@ -471,10 +493,7 @@ export class StudioApp {
           if (next.activeStageId !== prevStage) {
             if (next.activeStageId === 'triage') {
               this.setDrawerTab('rubrics');
-            } else if (
-              next.activeStageId === 'persona_before' ||
-              next.activeStageId === 'tts_before'
-            ) {
+            } else if (next.activeStageId === 'persona_before') {
               this.setDrawerTab('agent');
             } else if (next.activeStageId === 'patch') {
               this.setDrawerTab('diff');
@@ -514,7 +533,6 @@ export class StudioApp {
           }
           return session;
         },
-        runTtsProofBefore: async (sig) => this.runTtsStageForDemo('before', sig),
         runPatchAndMount: async (sig) => {
           const beforeSnap = this.getSnapshot('before');
           if (!beforeSnap) {
@@ -568,7 +586,9 @@ export class StudioApp {
             `Patched via ${res.model_used} (${res.latency_ms}ms)`
           );
 
-          const afterSnapshot = await this.loadAfterHtml(res.patched_html);
+          const afterSnapshot = await this.loadAfterHtml(res.patched_html, {
+            isPlaceholder: false,
+          });
           return { remediation: res, afterSnapshot };
         },
         runVerifyAfter: async (sig) => {
@@ -615,136 +635,6 @@ export class StudioApp {
       if (this.quickDemoAbortController === controller) {
         this.quickDemoAbortController = null;
       }
-    }
-  }
-
-  private async runTtsStageForDemo(
-    slot: StageSlot,
-    signal: AbortSignal
-  ): Promise<QuickDemoTtsOutcome> {
-    this.syncTtsTranscripts();
-    const transcript = this.ttsState[slot].transcript.trim();
-    if (!transcript) {
-      return {
-        ok: false,
-        detail: 'No transcript available for TTS synthesis.',
-      };
-    }
-
-    this.ttsState[slot] = {
-      ...this.ttsState[slot],
-      status: 'loading',
-      error: null,
-    };
-    this.renderTtsPanel();
-
-    try {
-      const result = await requestScreenReaderTts(
-        {
-          transcript,
-          voice: this.selectedTtsVoice,
-        },
-        fetch,
-        signal
-      );
-
-      if (signal.aborted) {
-        if (
-          result.objectUrl &&
-          typeof URL !== 'undefined' &&
-          typeof URL.revokeObjectURL === 'function'
-        ) {
-          URL.revokeObjectURL(result.objectUrl);
-        }
-        throw new DOMException('Aborted', 'AbortError');
-      }
-
-      const prevUrl = this.ttsState[slot].audioUrl;
-      if (
-        prevUrl &&
-        prevUrl !== result.objectUrl &&
-        typeof URL !== 'undefined' &&
-        typeof URL.revokeObjectURL === 'function'
-      ) {
-        URL.revokeObjectURL(prevUrl);
-      }
-
-      this.ttsState[slot] = {
-        ...this.ttsState[slot],
-        status: 'ready',
-        audioUrl: result.objectUrl,
-        audioTranscript: result.transcript,
-        audioVoice: result.voice,
-        cacheStatus: result.cacheStatus,
-        latencyMs: result.latencyMs,
-        byteLength: result.byteLength,
-        chars: result.chars,
-        cacheKeyPrefix: result.cacheKeyPrefix,
-        error: null,
-      };
-
-      const snap = this.getSnapshot(slot);
-      this.pushLog(
-        slot,
-        'TTS',
-        `${this.ttsModelName} (${result.latencyMs}ms, X-TTS-Cache: ${result.cacheStatus}, voice=${result.voice}, ${(result.byteLength / 1024).toFixed(1)} KB WAV)`,
-        snap?.active_node_id ?? null,
-        snap?.active_node_id ?? null,
-        snap?.modal_trap_detected ?? false,
-        snap?.defects.length ?? 0
-      );
-      this.renderTtsPanel();
-      this.renderInspector();
-
-      if (!result.objectUrl) {
-        return {
-          ok: true,
-          cacheStatus: result.cacheStatus,
-          detail: `WAV synthesized (${result.cacheStatus})`,
-        };
-      }
-
-      const played = await this.playAudioUrlForSlot(slot, result.objectUrl, signal);
-      if (signal.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-
-      if (played) {
-        return {
-          ok: true,
-          autoplayBlocked: false,
-          cacheStatus: result.cacheStatus,
-          detail: `Played WAV (${result.cacheStatus} · ${result.latencyMs}ms)`,
-        };
-      }
-
-      return {
-        ok: true,
-        autoplayBlocked: true,
-        cacheStatus: result.cacheStatus,
-        detail: `WAV ready (${result.cacheStatus}) · click Play to hear`,
-      };
-    } catch (err) {
-      if (signal.aborted || isAbortLikeError(err)) {
-        throw err;
-      }
-      const message =
-        err instanceof TtsApiError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : 'TTS synthesis failed.';
-      this.ttsState[slot] = {
-        ...this.ttsState[slot],
-        status: 'error',
-        error: message,
-      };
-      this.renderTtsPanel();
-      return {
-        ok: false,
-        error: err,
-        detail: message,
-      };
     }
   }
 
@@ -842,7 +732,7 @@ export class StudioApp {
         this.activeTarget.title,
         `Patched via ${res.model_used} (${res.latency_ms}ms)`
       );
-      await this.loadAfterHtml(res.patched_html);
+      await this.loadAfterHtml(res.patched_html, { isPlaceholder: false });
 
       if (token !== this.runToken || controller.signal.aborted) {
         return res;
@@ -1296,6 +1186,18 @@ export class StudioApp {
     this.afterBridge.setOverlays(enabled);
   }
 
+  setManualControls(visible: boolean): void {
+    this.showManualControls = visible;
+    const btn = this.root.querySelector<HTMLButtonElement>('#toggle-manual-controls-btn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(visible));
+      btn.setAttribute('aria-expanded', String(visible));
+    }
+    this.root.querySelectorAll<HTMLElement>('[data-manual-controls-bar]').forEach((bar) => {
+      bar.hidden = !visible;
+    });
+  }
+
   openCustomDrawer(): void {
     const drawer = this.mustQuery<HTMLElement>('#custom-html-drawer');
     const titleInput = this.mustQuery<HTMLInputElement>('#custom-title-input');
@@ -1416,8 +1318,13 @@ export class StudioApp {
           </div>
         </header>
 
+        <div class="clarity-strip" id="clarity-strip">
+          <p class="clarity-strip-text">Watch AI test your UI as a blind, low-vision, or non-native user — then auto-patch the code and verify the fix.</p>
+        </div>
+
         <main class="studio-main">
           <section id="quick-demo-slot" class="stage-status-slot" aria-label="Simulation status"></section>
+          <section id="live-caption-slot" class="live-caption-slot" aria-live="polite" aria-atomic="true"></section>
 
           <section class="split-stage-grid" aria-label="Before and After live sandboxed viewports">
             ${this.renderStageCard('before', 'Before')}
@@ -1466,6 +1373,14 @@ export class StudioApp {
               </div>
 
               <div class="workbench-drawer-tools">
+                <button
+                  type="button"
+                  id="toggle-manual-controls-btn"
+                  class="btn btn-sm"
+                  aria-pressed="false"
+                  aria-expanded="false"
+                  title="Show or hide manual keyboard and click controls below both viewports"
+                >Manual Controls</button>
                 <button type="button" id="toggle-overlays-btn" class="btn btn-sm" aria-pressed="true">Overlays: On</button>
                 <button type="button" id="reprobe-btn" class="btn btn-sm">Re-Scan</button>
               </div>
@@ -1755,7 +1670,7 @@ export class StudioApp {
       this.resetTtsState();
       this.renderQuickDemoPanel();
       this.renderTargetDock();
-      this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
+      this.updateStageSubtitles(res.title, 'Waiting for patch');
       this.closeCustomDrawer();
       this.showBanner(
         'success',
@@ -1764,7 +1679,9 @@ export class StudioApp {
 
       await Promise.allSettled([
         this.loadBeforeHtml(res.sanitized_html),
-        this.loadAfterHtml(buildAwaitingRemediationHtml(res.title, goal)),
+        this.loadAfterHtml(buildAwaitingRemediationHtml(res.title, goal), {
+          isPlaceholder: true,
+        }),
       ]);
       this.announce(`Fetched and probed external URL: ${res.title}`);
     } catch (err) {
@@ -1827,16 +1744,21 @@ export class StudioApp {
       this.resetTtsState();
       this.renderQuickDemoPanel();
       this.renderTargetDock();
-      this.updateStageSubtitles(title, 'Custom comparison or awaiting patch');
+      this.updateStageSubtitles(title, 'Waiting for patch');
       this.closeCustomDrawer();
       this.showBanner('success', `Mounted custom HTML into Before stage (${formatKb(validation.bytes)}).`);
-      await this.loadBeforeHtml(rawHtml);
+      await Promise.allSettled([
+        this.loadBeforeHtml(rawHtml),
+        this.loadAfterHtml(buildAwaitingRemediationHtml(title, goal), {
+          isPlaceholder: true,
+        }),
+      ]);
       this.announce(`Mounted custom HTML into Before stage: ${title}`);
     } else {
       this.updateStageSubtitles(this.activeTarget.title, 'Custom After comparison');
       this.closeCustomDrawer();
       this.showBanner('success', `Mounted custom HTML into After stage (${formatKb(validation.bytes)}).`);
-      await this.loadAfterHtml(rawHtml);
+      await this.loadAfterHtml(rawHtml, { isPlaceholder: false });
       this.announce('Mounted custom HTML into After stage');
     }
   }
@@ -1895,7 +1817,12 @@ export class StudioApp {
           </div>
         </div>
 
-        <div class="stage-action-bar" aria-label="Live actions for ${slot} stage">
+        <div
+          class="stage-action-bar"
+          data-manual-controls-bar="${slot}"
+          aria-label="Manual keyboard and click controls for ${slot} stage"
+          ${this.showManualControls ? '' : 'hidden'}
+        >
           <div class="action-key-group">
             ${keyButtons}
           </div>
@@ -1947,6 +1874,10 @@ export class StudioApp {
           void this.setViewportMode(mode);
         }
       });
+    });
+
+    this.mustQuery<HTMLButtonElement>('#toggle-manual-controls-btn').addEventListener('click', () => {
+      this.setManualControls(!this.showManualControls);
     });
 
     this.mustQuery<HTMLButtonElement>('#toggle-overlays-btn').addEventListener('click', () => {
@@ -2079,6 +2010,15 @@ export class StudioApp {
 
   private renderStageTelemetry(slot: StageSlot, snap: ProbeSnapshot): void {
     const metaEl = this.mustQuery<HTMLElement>(`#meta-${slot}`);
+    const select = this.mustQuery<HTMLSelectElement>(`#node-select-${slot}`);
+
+    if (slot === 'after' && (this.afterIsPlaceholder || isAwaitingRemediationSnapshot(snap))) {
+      this.afterIsPlaceholder = true;
+      metaEl.innerHTML = `<span class="metric-pill warn" data-after-placeholder-badge="true">Waiting for patch</span>`;
+      select.innerHTML = `<option value="">Waiting for patch…</option>`;
+      return;
+    }
+
     const critCount = snap.defects.filter((d) => d.severity === 'critical' || d.severity === 'high').length;
     const totalDefects = snap.defects.length;
 
@@ -2098,7 +2038,6 @@ export class StudioApp {
     `;
 
     // Populate CLICK_ID dropdown with probed nodes
-    const select = this.mustQuery<HTMLSelectElement>(`#node-select-${slot}`);
     const prevValue = select.value;
     const clickableNodes = snap.nodes.filter(
       (n) =>
@@ -2125,6 +2064,8 @@ export class StudioApp {
     const beforeSnap = this.beforeBridge.snapshot;
     const afterSnap = this.afterBridge.snapshot;
 
+    const afterWaiting = this.afterIsPlaceholder || isAwaitingRemediationSnapshot(afterSnap);
+
     if (this.activeTab === 'defects') {
       body.innerHTML = `
         <div class="defects-split">
@@ -2138,9 +2079,13 @@ export class StudioApp {
           <div>
             <h2 class="defect-column-title">
               <span>After Stage Defects</span>
-              <span>${afterSnap ? afterSnap.defects.length : 0} found</span>
+              <span>${afterWaiting ? 'Waiting for patch' : `${afterSnap ? afterSnap.defects.length : 0} found`}</span>
             </h2>
-            ${this.renderDefectList('after', afterSnap?.defects ?? [])}
+            ${
+              afterWaiting
+                ? `<div class="empty-state">Waiting for patch — click Simulate &amp; Fix to generate and verify the repaired page.</div>`
+                : this.renderDefectList('after', afterSnap?.defects ?? [])
+            }
           </div>
         </div>
       `;
@@ -2305,7 +2250,7 @@ export class StudioApp {
       before: this.triageState.before,
       after: this.triageState.after,
       canRunBefore: this.beforeBridge.snapshot !== null,
-      canRunAfter: this.afterBridge.snapshot !== null,
+      canRunAfter: this.hasMountedAfterPatch(),
       modelName: this.decisionModelName,
     });
 
@@ -2426,7 +2371,7 @@ export class StudioApp {
       before: this.personaState.before,
       after: this.personaState.after,
       canRunBefore: this.beforeBridge.snapshot !== null,
-      canRunAfter: this.afterBridge.snapshot !== null,
+      canRunAfter: this.hasMountedAfterPatch(),
       activeTtsStepKey: this.stepAudioStatus.activeKey,
       ttsStepLoading: this.stepAudioStatus.loading,
     });
@@ -2572,6 +2517,8 @@ export class StudioApp {
     if (this.stepAudioStatus.activeKey || this.stepAudioStatus.loading || this.stepAudioStatus.playing) {
       this.stepAudioStatus = {
         activeKey: null,
+        slot: null,
+        transcript: null,
         loading: false,
         playing: false,
         cacheStatus: null,
@@ -2584,6 +2531,10 @@ export class StudioApp {
   }
 
   async playTtsSlot(slot: StageSlot, options: { keepCompare?: boolean } = {}): Promise<boolean> {
+    if (slot === 'after' && !this.hasMountedAfterPatch()) {
+      return false;
+    }
+
     if (this.ttsState[slot].status === 'playing') {
       this.stopAllTts();
       this.announce(`Stopped ${slot} screen-reader audio.`);
@@ -2772,6 +2723,10 @@ export class StudioApp {
   }
 
   async compareTtsBeforeAfter(): Promise<void> {
+    if (!this.hasMountedAfterPatch()) {
+      return;
+    }
+
     if (this.ttsComparing) {
       this.stopAllTts();
       this.announce('Stopped Before to After audio comparison.');
@@ -2806,6 +2761,8 @@ export class StudioApp {
 
     this.stepAudioStatus = {
       activeKey: stepKey,
+      slot,
+      transcript: text,
       loading: true,
       playing: false,
       cacheStatus: null,
@@ -2850,6 +2807,8 @@ export class StudioApp {
       if (!result.objectUrl) {
         this.stepAudioStatus = {
           activeKey: null,
+          slot: null,
+          transcript: null,
           loading: false,
           playing: false,
           cacheStatus: result.cacheStatus,
@@ -2869,6 +2828,8 @@ export class StudioApp {
 
       this.stepAudioStatus = {
         activeKey: stepKey,
+        slot,
+        transcript: text,
         loading: false,
         playing: true,
         cacheStatus: result.cacheStatus,
@@ -2880,6 +2841,8 @@ export class StudioApp {
       this.stepAudioPlayer.onended = () => {
         this.stepAudioStatus = {
           activeKey: null,
+          slot: null,
+          transcript: null,
           loading: false,
           playing: false,
           cacheStatus: result.cacheStatus,
@@ -2891,6 +2854,8 @@ export class StudioApp {
       this.stepAudioPlayer.onerror = () => {
         this.stepAudioStatus = {
           activeKey: null,
+          slot: null,
+          transcript: null,
           loading: false,
           playing: false,
           cacheStatus: null,
@@ -2905,6 +2870,8 @@ export class StudioApp {
         p.catch(() => {
           this.stepAudioStatus = {
             activeKey: null,
+            slot: null,
+            transcript: null,
             loading: false,
             playing: false,
             cacheStatus: result.cacheStatus,
@@ -2926,6 +2893,8 @@ export class StudioApp {
             : 'Unable to synthesize step audio.';
       this.stepAudioStatus = {
         activeKey: null,
+        slot: null,
+        transcript: null,
         loading: false,
         playing: false,
         cacheStatus: null,
@@ -2940,7 +2909,61 @@ export class StudioApp {
     }
   }
 
+  private renderLiveCaptionBanner(): void {
+    const host = this.root.querySelector<HTMLElement>('#live-caption-slot');
+    if (!host) return;
+
+    const beforeActive =
+      this.ttsState.before.status === 'loading' || this.ttsState.before.status === 'playing';
+    const afterActive =
+      this.ttsState.after.status === 'loading' || this.ttsState.after.status === 'playing';
+    const stepActive =
+      (this.stepAudioStatus.loading || this.stepAudioStatus.playing) &&
+      Boolean(this.stepAudioStatus.transcript?.trim());
+
+    let html = '';
+    if (beforeActive) {
+      html = renderLiveCaptionBannerMarkup({
+        active: true,
+        loading: this.ttsState.before.status === 'loading',
+        slot: 'before',
+        speakerLabel: 'Blind User Screen Reader · Before (Broken Page)',
+        voice: this.ttsState.before.voice || this.selectedTtsVoice,
+        transcript: this.ttsState.before.transcript,
+      });
+    } else if (afterActive) {
+      html = renderLiveCaptionBannerMarkup({
+        active: true,
+        loading: this.ttsState.after.status === 'loading',
+        slot: 'after',
+        speakerLabel: 'Blind User Screen Reader · After (Repaired Page)',
+        voice: this.ttsState.after.voice || this.selectedTtsVoice,
+        transcript: this.ttsState.after.transcript,
+      });
+    } else if (stepActive && this.stepAudioStatus.transcript) {
+      const slot = this.stepAudioStatus.slot ?? 'before';
+      html = renderLiveCaptionBannerMarkup({
+        active: true,
+        loading: this.stepAudioStatus.loading,
+        slot,
+        speakerLabel:
+          slot === 'before'
+            ? 'Blind User Screen Reader · Before (Step)'
+            : 'Blind User Screen Reader · After (Step)',
+        voice: this.selectedTtsVoice,
+        transcript: this.stepAudioStatus.transcript,
+      });
+    }
+
+    host.innerHTML = html;
+    host.querySelector<HTMLButtonElement>('#live-caption-stop-btn')?.addEventListener('click', () => {
+      this.stopAllTts();
+    });
+  }
+
   private renderTtsPanel(): void {
+    this.renderLiveCaptionBanner();
+
     const host = this.root.querySelector<HTMLElement>('#tts-slot');
     if (!host) return;
 
@@ -2950,6 +2973,7 @@ export class StudioApp {
       comparing: this.ttsComparing,
       before: this.ttsState.before,
       after: this.ttsState.after,
+      hasMountedAfterPatch: this.hasMountedAfterPatch(),
       stepAudioStatus: this.stepAudioStatus,
     });
 
@@ -3201,8 +3225,9 @@ export class StudioApp {
     const diagCount = this.root.querySelector<HTMLElement>('#dom-diagnostics-summary-count');
     if (diagCount) {
       const bCount = beforeSnap?.defects.length ?? 0;
-      const aCount = afterSnap?.defects.length ?? 0;
-      diagCount.textContent = `Before: ${bCount} · After: ${aCount}`;
+      const afterWaiting = this.afterIsPlaceholder || isAwaitingRemediationSnapshot(afterSnap);
+      const aLabel = afterWaiting ? 'Waiting for patch' : String(afterSnap?.defects.length ?? 0);
+      diagCount.textContent = `Before: ${bCount} · After: ${aLabel}`;
     }
 
     // 3. Code Diff badge
@@ -3216,6 +3241,8 @@ export class StudioApp {
       setBadge('drawer-badge-diff', 'Fixing', 'focus');
     } else if (rem.verification?.resolved) {
       setBadge('drawer-badge-diff', 'Verified', 'clean');
+    } else if (rem.verification && !rem.verification.resolved) {
+      setBadge('drawer-badge-diff', 'Partial', 'warn');
     } else if (rem.result?.diff_stats) {
       setBadge(
         'drawer-badge-diff',
@@ -3243,6 +3270,7 @@ export class StudioApp {
       canRunDemo: this.beforeBridge.snapshot !== null && Boolean(this.activeTarget.html.trim()),
       geminiKeyConfigured: this.geminiKeyConfigured,
       globalNotice: this.globalNotice,
+      hasMountedAfterPatch: this.hasMountedAfterPatch(),
       statusBanner: this.statusBanner,
     });
 
@@ -3267,9 +3295,12 @@ export class StudioApp {
       this.setDrawerTab('diff', { scrollIntoView: true });
     });
 
-    host.querySelector<HTMLButtonElement>('#demo-hear-ab-btn')?.addEventListener('click', () => {
-      this.setDrawerTab('agent', { scrollIntoView: true });
-      void this.compareTtsBeforeAfter();
+    host.querySelector<HTMLButtonElement>('#demo-hear-before-btn')?.addEventListener('click', () => {
+      void this.playTtsSlot('before');
+    });
+
+    host.querySelector<HTMLButtonElement>('#demo-hear-after-btn')?.addEventListener('click', () => {
+      void this.playTtsSlot('after');
     });
   }
 

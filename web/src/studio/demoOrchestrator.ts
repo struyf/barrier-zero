@@ -36,20 +36,14 @@ export const QUICK_DEMO_STAGE_DEFINITIONS: ReadonlyArray<{
     modelTag: 'gemini-helium',
   },
   {
-    id: 'tts_before',
-    label: '4. Screen-Reader Audio',
-    shortLabel: 'Audio',
-    modelTag: 'gemini-3.8-flash-tts',
-  },
-  {
     id: 'patch',
-    label: '5. Code Fix',
+    label: '4. Code Fix',
     shortLabel: 'Fix',
     modelTag: 'helium / 4-neon',
   },
   {
     id: 'verify',
-    label: '6. Re-Verify After',
+    label: '5. Re-Verify After',
     shortLabel: 'Verify',
     modelTag: 'After',
   },
@@ -82,6 +76,7 @@ export function createInitialQuickDemoState(): QuickDemoState {
       modelUsed: null,
       escalated: false,
       ttsReady: false,
+      resolved: null,
     },
   };
 }
@@ -114,7 +109,6 @@ export interface QuickDemoDriver {
   runProbeBefore: () => Promise<ProbeSnapshot>;
   runTriageBefore: (signal: AbortSignal) => Promise<TriageResponse>;
   runPersonaBefore: (signal: AbortSignal) => Promise<PersonaSessionState>;
-  runTtsProofBefore: (signal: AbortSignal) => Promise<QuickDemoTtsOutcome>;
   runPatchAndMount: (signal: AbortSignal) => Promise<QuickDemoPatchOutcome>;
   runVerifyAfter: (signal: AbortSignal) => Promise<QuickDemoVerifyOutcome>;
 }
@@ -132,8 +126,9 @@ function defaultNowMs(): number {
 }
 
 /**
- * Orchestrates the 1-click Judge Quick-Demo closed-loop sequence:
- * Probe -> Decision-2 Triage -> Persona Failure -> TTS Proof -> Surgical Patch -> Re-Verified Pass.
+ * Orchestrates the 1-click Simulate & Fix closed-loop sequence:
+ * Probe -> Decision-2 Triage -> Persona Simulation -> Surgical Patch -> Re-Verified Pass.
+ * Audio TTS is strictly on-demand so the main loop stays fast and non-blocking.
  * Guarded by `AbortSignal` so switching targets or stopping mid-run cleanly halts without races.
  */
 export async function runClosedLoopDemoSequence(
@@ -305,57 +300,7 @@ export async function runClosedLoopDemoSequence(
     return failStage('persona_before', 'Persona Failure Loop', err);
   }
 
-  // Stage 4: Audible Screen-Reader Proof (gemini-3.8-flash-tts)
-  if (abortIfCancelled()) return state;
-  const ttsStart = now();
-  emit({
-    ...state,
-    activeStageId: 'tts_before',
-    stages: updateStage(state.stages, 'tts_before', {
-      status: 'active',
-      detail: 'Synthesizing broken screen-reader WAV…',
-    }),
-  });
-
-  try {
-    const ttsRes = await driver.runTtsProofBefore(driver.signal);
-    if (abortIfCancelled()) return state;
-    const ttsMs = Math.max(0, now() - ttsStart);
-    if (!ttsRes.ok) {
-      const notice = classifyStudioError(ttsRes.error ?? new Error(ttsRes.detail), {
-        sourceStage: 'TTS Proof',
-      });
-      // Halt on hard quota/config failures so we don't cascade 429s/503s; otherwise warn & continue to Patch.
-      if (notice.kind === 'quota' || notice.kind === 'config') {
-        return failStage('tts_before', 'TTS Proof', ttsRes.error ?? new Error(ttsRes.detail));
-      }
-      emit({
-        ...state,
-        stages: updateStage(state.stages, 'tts_before', {
-          status: 'warning',
-          detail: ttsRes.detail,
-          elapsedMs: ttsMs,
-        }),
-      });
-    } else {
-      emit({
-        ...state,
-        stages: updateStage(state.stages, 'tts_before', {
-          status: ttsRes.autoplayBlocked ? 'warning' : 'done',
-          detail: ttsRes.detail,
-          elapsedMs: ttsMs,
-        }),
-        summaryMetrics: {
-          ...state.summaryMetrics,
-          ttsReady: true,
-        },
-      });
-    }
-  } catch (err) {
-    return failStage('tts_before', 'TTS Proof', err);
-  }
-
-  // Stage 5: Surgical Code Remediation & Hot-Mount (gemini-helium / gemini-4-neon)
+  // Stage 4: Surgical Code Remediation & Hot-Mount (gemini-helium / gemini-4-neon)
   if (abortIfCancelled()) return state;
   const patchStart = now();
   emit({
@@ -393,7 +338,7 @@ export async function runClosedLoopDemoSequence(
     return failStage('patch', 'Surgical Remediation', err);
   }
 
-  // Stage 6: Closed-Loop Re-Verification (After Triage + After Persona)
+  // Stage 5: Closed-Loop Re-Verification (After Triage + After Persona)
   if (abortIfCancelled()) return state;
   const verifyStart = now();
   emit({
@@ -430,6 +375,7 @@ export async function runClosedLoopDemoSequence(
         afterFocus: v.afterFocusChoice ?? (v.afterTrap ? 'trapped' : 'escapable'),
         beforePersona: v.beforePersonaStatus,
         afterPersona: v.afterPersonaStatus,
+        resolved: v.resolved,
       },
     });
   } catch (err) {

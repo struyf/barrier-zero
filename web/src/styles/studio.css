@@ -2499,6 +2499,11 @@ button:focus-visible,
   background: rgba(16, 185, 129, 0.08);
 }
 
+.stage-status-bar.is-partial {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.08);
+}
+
 .stage-status-bar.is-error {
   border-color: rgba(251, 113, 133, 0.52);
   background: rgba(251, 113, 133, 0.08);
@@ -2824,6 +2829,87 @@ button:focus-visible,
   flex: 1;
   height: 1px;
   background: var(--border-subtle);
+}
+
+/* 3-Second Clarity Strip directly beneath the slim top toolbar */
+.clarity-strip {
+  padding: 5px 14px;
+  background: rgba(13, 19, 34, 0.88);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.clarity-strip-text {
+  margin: 0;
+  font-size: 0.79rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Live Screen-Reader Caption Banner (directly above split-stage viewports while audio plays) */
+.live-caption-slot:empty {
+  display: none;
+}
+
+.live-caption-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 13px;
+  border-radius: var(--radius-md);
+  background: rgba(13, 19, 34, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.live-caption-banner.is-before {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: linear-gradient(90deg, rgba(251, 113, 133, 0.12) 0%, rgba(13, 19, 34, 0.96) 55%);
+}
+
+.live-caption-banner.is-after {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.12) 0%, rgba(13, 19, 34, 0.96) 55%);
+}
+
+.live-caption-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.live-caption-speaker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-caption-who {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.live-caption-text {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 500;
+  line-height: 1.48;
+  color: #f8fafc;
+}
+
+/* Collapse Manual Controls cleanly when hidden */
+.stage-action-bar[hidden] {
+  display: none;
+}
+
+#toggle-manual-controls-btn[aria-pressed='true'] {
+  background: var(--accent-cyan-soft);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
 }
 
 /* Responsive Polish */

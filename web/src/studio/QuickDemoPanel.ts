@@ -11,6 +11,7 @@ export interface QuickDemoPanelRenderOptions {
   canRunDemo: boolean;
   geminiKeyConfigured: boolean | null;
   globalNotice: StudioErrorNotice | null;
+  hasMountedAfterPatch?: boolean;
   statusBanner?: {
     kind: 'info' | 'success' | 'error';
     message: string;
@@ -117,14 +118,31 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
           )
           .join('');
 
+        const verifyStage = demo.stages.find((s) => s.id === 'verify') ?? null;
+        const isResolved =
+          demo.summaryMetrics.resolved !== null
+            ? demo.summaryMetrics.resolved
+            : verifyStage?.status === 'done';
+        const barPhaseClass =
+          demo.phase === 'completed'
+            ? isResolved
+              ? 'completed'
+              : 'partial'
+            : demo.phase;
+
         let leadBadge = '';
         let summaryText = '';
         if (demo.phase === 'running') {
           leadBadge = `<span class="metric-pill focus persona-pulse">Running ${Math.min(completedCount + 1, demo.stages.length)}/${demo.stages.length}</span>`;
           summaryText = activeStage?.detail ?? activeStage?.label ?? 'Simulating…';
         } else if (demo.phase === 'completed') {
-          leadBadge = `<span class="metric-pill clean">Fixed &amp; Verified · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
-          summaryText = demo.proofHeadline ?? 'All checks verified.';
+          if (isResolved) {
+            leadBadge = `<span class="metric-pill clean">Fixed &amp; Verified · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
+            summaryText = demo.proofHeadline ?? 'All barriers resolved and verified.';
+          } else {
+            leadBadge = `<span class="metric-pill warn">Partial Fix · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
+            summaryText = demo.proofHeadline ?? 'Patch applied — review remaining items below.';
+          }
         } else if (demo.phase === 'error') {
           leadBadge = `<span class="metric-pill critical">Halted</span>`;
           summaryText = demo.errorNotice?.title ?? 'Simulation halted.';
@@ -133,12 +151,14 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
           summaryText = 'Simulation cancelled.';
         }
 
+        const afterAudioEnabled = opts.hasMountedAfterPatch !== false;
         const rightActionsHtml =
           demo.phase === 'completed'
             ? `
               <div class="stage-status-actions">
+                <button type="button" class="btn btn-sm" id="demo-hear-before-btn" title="Listen to the screen-reader experience on the broken Before page">▶ Hear Blind User (Before)</button>
+                <button type="button" class="btn btn-sm" id="demo-hear-after-btn" ${afterAudioEnabled ? '' : 'disabled'} title="${afterAudioEnabled ? 'Listen to the screen-reader experience on the repaired After page' : 'Waiting for repaired page'}">▶ Hear Blind User (After)</button>
                 <button type="button" class="btn btn-sm btn-accent" id="demo-jump-diff-btn">Code Diff</button>
-                <button type="button" class="btn btn-sm" id="demo-hear-ab-btn">▶ Hear Audio</button>
               </div>`
             : demo.phase === 'running'
               ? `
@@ -148,7 +168,7 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
               : '';
 
         return `
-          <div class="stage-status-bar is-${demo.phase}" role="status" aria-live="polite">
+          <div class="stage-status-bar is-${barPhaseClass}" role="status" aria-live="polite">
             <div class="stage-status-lead">
               ${leadBadge}
               <span class="stage-status-summary" title="${escapeHtml(summaryText)}">${escapeHtml(summaryText)}</span>

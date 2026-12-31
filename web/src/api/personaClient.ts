@@ -280,6 +280,8 @@ export async function executeSinglePersonaTurn(
     }
 
     let domEffect: string | null = null;
+    let domActionOk = false;
+    let latestVisibleCopy = snapshot.visible_copy_sample;
     let previousNodeId: string | null = snapshot.active_node_id;
     let activeNodeId: string | null = snapshot.active_node_id;
     let modalTrapDetected = snapshot.modal_trap_detected;
@@ -293,7 +295,9 @@ export async function executeSinglePersonaTurn(
         stepResp.action,
         stepResp.target_node_id ?? null
       );
+      domActionOk = domResult.ok;
       domEffect = domResult.effect;
+      latestVisibleCopy = domResult.snapshot.visible_copy_sample;
       previousNodeId = domResult.previous_node_id;
       activeNodeId = domResult.active_node_id;
       modalTrapDetected = domResult.modal_trap_detected;
@@ -342,7 +346,27 @@ export async function executeSinglePersonaTurn(
     } else if (stepResp.action === 'BLOCKED') {
       nextStatus = 'blocked';
     } else if (nextStepIndex >= runningState.max_steps) {
-      nextStatus = 'max_steps';
+      const lowerCopy = latestVisibleCopy.toLowerCase();
+      const confirmedSubmission =
+        lowerCopy.includes('application submitted') ||
+        lowerCopy.includes('submitted cleanly') ||
+        lowerCopy.includes('queued for review') ||
+        lowerCopy.includes('pass issued') ||
+        lowerCopy.includes('qr ticket ready') ||
+        lowerCopy.includes('swap request submitted') ||
+        lowerCopy.includes('request confirmed') ||
+        lowerCopy.includes('reference #');
+      if (
+        driver.slot === 'after' &&
+        domActionOk &&
+        defectCount === 0 &&
+        !modalTrapDetected &&
+        confirmedSubmission
+      ) {
+        nextStatus = 'goal_reached';
+      } else {
+        nextStatus = 'max_steps';
+      }
     }
 
     const updated: PersonaSessionState = {

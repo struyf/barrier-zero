@@ -7,6 +7,7 @@ export interface TtsProofPanelRenderOptions {
   comparing: boolean;
   before: TtsSlotState;
   after: TtsSlotState;
+  hasMountedAfterPatch?: boolean;
   stepAudioStatus: {
     activeKey: string | null;
     loading: boolean;
@@ -14,6 +15,15 @@ export interface TtsProofPanelRenderOptions {
     cacheStatus: string | null;
     error: string | null;
   };
+}
+
+export interface LiveCaptionBannerOptions {
+  active: boolean;
+  loading: boolean;
+  slot: StageSlot;
+  speakerLabel: string;
+  voice: string;
+  transcript: string;
 }
 
 function escapeHtml(raw: string): string {
@@ -33,44 +43,48 @@ function formatAudioKb(bytes: number | null): string {
 function cacheBadgeHtml(state: TtsSlotState): string {
   if (!state.cacheStatus) return '';
   if (state.cacheStatus === 'HIT') {
-    return `<span class="metric-pill clean" title="Served from Rust in-memory SHA-256 WAV cache">X-TTS-Cache: HIT</span>`;
+    return `<span class="metric-pill clean" title="Served from server audio cache">Cached Audio</span>`;
   }
   if (state.cacheStatus === 'MISS') {
-    return `<span class="metric-pill focus" title="Synthesized live via gemini-3.8-flash-tts and cached by SHA-256">X-TTS-Cache: MISS</span>`;
+    return `<span class="metric-pill focus" title="Synthesized live via Gemini TTS">Live Audio</span>`;
   }
-  return `<span class="metric-pill">audio/wav</span>`;
+  return `<span class="metric-pill">Audio Ready</span>`;
 }
 
-function statusBadgeHtml(slot: StageSlot, state: TtsSlotState): string {
+function statusBadgeHtml(slot: StageSlot, state: TtsSlotState, awaitingPatch: boolean): string {
+  if (awaitingPatch) {
+    return `<span class="metric-pill warn">Waiting for patch</span>`;
+  }
   switch (state.status) {
     case 'loading':
-      return `<span class="metric-pill focus persona-pulse">Synthesizing WAV…</span>`;
+      return `<span class="metric-pill focus persona-pulse">Generating audio…</span>`;
     case 'playing':
       return `<span class="metric-pill ${slot === 'before' ? 'critical' : 'clean'} tts-playing-pill">Speaking Audio</span>`;
     case 'ready':
-      return `<span class="metric-pill">WAV Ready</span>`;
+      return `<span class="metric-pill">Audio Ready</span>`;
     case 'paused':
       return `<span class="metric-pill warn">Paused</span>`;
     case 'error':
-      return `<span class="metric-pill critical">TTS Error</span>`;
+      return `<span class="metric-pill critical">Audio Error</span>`;
     default:
-      return `<span class="metric-pill">Ready to synthesize</span>`;
+      return `<span class="metric-pill">On-demand</span>`;
   }
 }
 
-function renderSlotCard(slot: StageSlot, state: TtsSlotState): string {
+function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPatch: boolean): string {
   const isBefore = slot === 'before';
-  const heading = isBefore ? 'Before · Broken Screen Reader' : 'After · Remediated Screen Reader';
+  const awaitingPatch = !isBefore && !hasMountedAfterPatch;
+  const heading = isBefore ? 'Before · Broken Page' : 'After · Repaired Page';
   const primaryLabel =
     state.status === 'loading'
-      ? 'Synthesizing audio/wav…'
+      ? 'Generating audio…'
       : state.status === 'playing'
         ? isBefore
-          ? 'Stop Broken Audio'
-          : 'Stop Remediated Audio'
+          ? 'Stop Blind User Audio (Before)'
+          : 'Stop Blind User Audio (After)'
         : isBefore
-          ? 'Hear Broken Screen Reader (Before)'
-          : 'Hear Remediated Screen Reader (After)';
+          ? 'Hear Blind User (Before)'
+          : 'Hear Blind User (After)';
 
   const primaryClass =
     state.status === 'playing'
@@ -80,21 +94,29 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState): string {
         : 'btn btn-tts-after';
 
   const sourceChipClass =
-    state.source === 'persona_timeline'
-      ? 'focus'
-      : state.source === 'remediation_preview'
-        ? 'warn'
-        : '';
+    awaitingPatch
+      ? 'warn'
+      : state.source === 'persona_timeline'
+        ? 'focus'
+        : state.source === 'remediation_preview'
+          ? 'warn'
+          : '';
 
-  const charCount = state.transcript.length;
-  const disabled = !state.transcript.trim() || state.status === 'loading';
+  const displayTranscript = awaitingPatch
+    ? 'Click Simulate & Fix to generate the repaired page and unlock After-stage screen-reader audio.'
+    : state.transcript || 'Waiting for page scan…';
+  const charCount = awaitingPatch ? 0 : state.transcript.length;
+  const disabled = awaitingPatch || !state.transcript.trim() || state.status === 'loading';
+  const disabledTitle = awaitingPatch
+    ? 'Run Simulate & Fix to mount a repaired page in the After stage first'
+    : '';
 
   return `
     <article class="tts-card ${slot}-tts-card ${state.status === 'playing' ? 'is-playing' : ''}" data-tts-card="${slot}">
       <div class="tts-card-head">
         <div class="tts-card-title-row">
           <span class="slot-badge ${slot}">${escapeHtml(heading)}</span>
-          ${statusBadgeHtml(slot, state)}
+          ${statusBadgeHtml(slot, state, awaitingPatch)}
         </div>
         <div class="tts-card-telemetry">
           ${cacheBadgeHtml(state)}
@@ -105,12 +127,14 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState): string {
 
       <div class="tts-transcript-box">
         <div class="tts-transcript-meta">
-          <span class="metric-pill ${sourceChipClass}">${escapeHtml(state.sourceLabel)}</span>
+          <span class="metric-pill ${sourceChipClass}">${escapeHtml(awaitingPatch ? 'Waiting for patch' : state.sourceLabel)}</span>
           <span class="mono tts-char-budget">${charCount}/${MAX_TTS_TRANSCRIPT_CHARS} chars</span>
         </div>
-        <p class="tts-transcript-text mono" id="tts-transcript-${slot}">“${escapeHtml(
-          state.transcript || 'Waiting for stage probe…'
-        )}”</p>
+        <p class="tts-transcript-text mono" id="tts-transcript-${slot}">${
+          awaitingPatch
+            ? escapeHtml(displayTranscript)
+            : `“${escapeHtml(displayTranscript)}”`
+        }</p>
       </div>
 
       <div class="tts-card-actions">
@@ -120,17 +144,18 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState): string {
           id="tts-play-${slot}-btn"
           data-tts-play="${slot}"
           ${disabled ? 'disabled' : ''}
+          ${disabledTitle ? `title="${escapeHtml(disabledTitle)}"` : ''}
         >
           ${state.status === 'playing' ? '■ ' : '▶ '}${escapeHtml(primaryLabel)}
         </button>
 
         ${
-          state.audioUrl
+          state.audioUrl && !awaitingPatch
             ? `<a
                 class="btn btn-sm"
                 href="${escapeHtml(state.audioUrl)}"
                 download="barrierzero-${slot}-screen-reader.wav"
-                title="Download synthesized RIFF/WAVE file"
+                title="Download synthesized audio file"
               >Download .wav</a>`
             : ''
         }
@@ -151,12 +176,43 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState): string {
   `;
 }
 
+export function renderLiveCaptionBannerMarkup(opts: LiveCaptionBannerOptions): string {
+  if (!opts.active || !opts.transcript.trim()) {
+    return '';
+  }
+
+  const toneClass = opts.slot === 'before' ? 'is-before' : 'is-after';
+  const statusPill = opts.loading
+    ? `<span class="metric-pill focus persona-pulse">Generating audio…</span>`
+    : `<span class="metric-pill ${opts.slot === 'before' ? 'critical' : 'clean'} tts-playing-pill">Speaking Live</span>`;
+
+  return `
+    <div class="live-caption-banner ${toneClass}" id="live-caption-banner" role="region" aria-label="Live screen-reader captions">
+      <div class="live-caption-head">
+        <div class="live-caption-speaker">
+          ${statusPill}
+          <strong class="live-caption-who">${escapeHtml(opts.speakerLabel)}</strong>
+          <span class="metric-pill mono">Voice: ${escapeHtml(opts.voice)}</span>
+          ${
+            !opts.loading
+              ? `<div class="tts-wave" aria-hidden="true"><span></span><span></span><span></span><span></span></div>`
+              : ''
+          }
+        </div>
+        <button type="button" class="btn btn-sm btn-danger" id="live-caption-stop-btn">■ Stop Audio</button>
+      </div>
+      <p class="live-caption-text" id="live-caption-transcript">“${escapeHtml(opts.transcript)}”</p>
+    </div>
+  `;
+}
+
 export function renderTtsProofPanelMarkup(opts: TtsProofPanelRenderOptions): string {
   const voiceOptionsHtml = TTS_VOICE_OPTIONS.map(
     (v) =>
       `<option value="${escapeHtml(v.id)}" ${v.id === opts.selectedVoice ? 'selected' : ''}>${escapeHtml(v.label)}</option>`
   ).join('');
 
+  const hasMountedAfterPatch = opts.hasMountedAfterPatch !== false;
   const anyLoading = opts.before.status === 'loading' || opts.after.status === 'loading';
   const anyPlaying =
     opts.before.status === 'playing' ||
@@ -164,18 +220,19 @@ export function renderTtsProofPanelMarkup(opts: TtsProofPanelRenderOptions): str
     opts.stepAudioStatus.playing;
   const canCompare =
     Boolean(opts.before.transcript.trim()) &&
+    hasMountedAfterPatch &&
     Boolean(opts.after.transcript.trim()) &&
     !anyLoading;
 
   return `
-    <section class="tts-panel" aria-label="Audible Screen-Reader Proof">
+    <section class="tts-panel" aria-label="Blind User Screen-Reader Audio">
       <div class="tts-header">
         <div class="tts-title-group">
-          <div class="triage-eyebrow">Audible Screen-Reader Proof</div>
+          <div class="triage-eyebrow">Blind User Screen-Reader Audio</div>
           <div class="tts-telemetry" id="tts-telemetry">
             <span class="metric-pill focus">${escapeHtml(opts.ttsModel)}</span>
-            <span class="metric-pill">speech_metadata · assistive style</span>
-            <span class="metric-pill">SHA-256 WAV Cache</span>
+            <span class="metric-pill">Assistive Screen-Reader Voice</span>
+            <span class="metric-pill">On-Demand Audio</span>
           </div>
         </div>
 
@@ -190,8 +247,9 @@ export function renderTtsProofPanelMarkup(opts: TtsProofPanelRenderOptions): str
             class="btn btn-accent"
             id="tts-compare-ab-btn"
             ${!canCompare ? 'disabled' : ''}
+            title="${hasMountedAfterPatch ? 'Play Before then After screen-reader audio back to back' : 'Run Simulate & Fix to unlock Before → After audio comparison'}"
           >
-            ${opts.comparing ? '■ Stop A → B Comparison' : '▶ Compare Before → After'}
+            ${opts.comparing ? '■ Stop Comparison' : '▶ Compare Before → After'}
           </button>
 
           ${
@@ -209,8 +267,8 @@ export function renderTtsProofPanelMarkup(opts: TtsProofPanelRenderOptions): str
       }
 
       <div class="tts-split-grid">
-        ${renderSlotCard('before', opts.before)}
-        ${renderSlotCard('after', opts.after)}
+        ${renderSlotCard('before', opts.before, hasMountedAfterPatch)}
+        ${renderSlotCard('after', opts.after, hasMountedAfterPatch)}
       </div>
     </section>
   `;

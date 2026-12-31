@@ -233,8 +233,8 @@ export function renderTriagePanelMarkup(opts: TriagePanelRenderOptions): string 
     `
     : `
       <span class="metric-pill focus">${escapeHtml(modelLabel)}</span>
-      <span class="metric-pill clean">0 output tokens · 1 pass</span>
-      <span class="metric-pill">4 atomic rubrics</span>
+      <span class="metric-pill clean">Instant single-pass scoring</span>
+      <span class="metric-pill">4 accessibility rubrics</span>
     `;
 
   const errorBannerHtml = current.error
@@ -263,10 +263,10 @@ export function renderTriagePanelMarkup(opts: TriagePanelRenderOptions): string 
   ].join('');
 
   return `
-    <section class="triage-panel" aria-label="Parallel Calibrated Rubric Triage">
+    <section class="triage-panel" aria-label="Calibrated Accessibility Rubric Scores">
       <div class="triage-header">
         <div class="triage-title-group">
-          <div class="triage-eyebrow">Parallel Calibrated Rubric Triage</div>
+          <div class="triage-eyebrow">Calibrated Accessibility Rubric Scores</div>
           <div class="triage-telemetry" id="triage-telemetry">
             ${telemetryHtml}
           </div>

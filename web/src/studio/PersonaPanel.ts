@@ -193,6 +193,7 @@ export function renderPersonaPanelMarkup(opts: PersonaPanelRenderOptions): strin
     session.status !== 'blocked' &&
     session.current_step < session.max_steps;
 
+  const slotLabel = opts.activeSlot === 'before' ? 'Before' : 'After';
   const timelineHtml =
     session.steps.length > 0
       ? `<div class="persona-timeline-list" id="persona-timeline-list">
@@ -205,9 +206,11 @@ export function renderPersonaPanelMarkup(opts: PersonaPanelRenderOptions): strin
       : `<div class="persona-empty-state">
           <strong>${escapeHtml(profile.name)}</strong> · ${escapeHtml(profile.summary)}
           <div class="persona-empty-hint">
-            Click <strong>Run Autonomous Persona</strong> to start a stateful <code>gemini-helium</code>
-            multi-turn loop (<code>store: true</code> + <code>previous_interaction_id</code>) that mutates the live
-            <code>${opts.activeSlot === 'before' ? 'Before' : 'After'}</code> iframe step-by-step.
+            ${
+              opts.activeSlot === 'after' && !canRunSlot
+                ? 'Click <strong>Simulate &amp; Fix</strong> in the top toolbar to generate the repaired page, then inspect the verified journey here.'
+                : `Click <strong>Run ${escapeHtml(profile.name)} (${slotLabel})</strong> — or <strong>Simulate &amp; Fix</strong> in the top toolbar — to watch ${escapeHtml(profile.name)} test the live <strong>${slotLabel}</strong> page step by step.`
+            }
           </div>
         </div>`;
 
@@ -227,15 +230,15 @@ export function renderPersonaPanelMarkup(opts: PersonaPanelRenderOptions): strin
     : '';
 
   return `
-    <section class="persona-panel" aria-label="Stateful Autonomous Persona Agent">
+    <section class="persona-panel" aria-label="AI Persona Simulation">
       <div class="persona-header">
         <div class="persona-title-group">
-          <div class="triage-eyebrow">Stateful Autonomous Persona Agent</div>
+          <div class="triage-eyebrow">AI Persona Simulation</div>
           <div class="persona-telemetry" id="persona-telemetry">
             <span class="metric-pill focus">${escapeHtml(opts.reasoningModel)}</span>
             ${statusPillHtml(session)}
-            <span class="metric-pill" title="Interactions API server-side stateful chain">
-              Chain: ${session.last_interaction_id ? `${session.steps.length} turns · ${escapeHtml(shortId(session.last_interaction_id))}` : 'new session'}
+            <span class="metric-pill" title="Multi-turn persona session history">
+              Session: ${session.last_interaction_id ? `${session.steps.length} turns` : 'ready'}
             </span>
             ${
               session.total_tokens > 0

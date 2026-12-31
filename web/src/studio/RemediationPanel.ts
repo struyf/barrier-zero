@@ -138,7 +138,7 @@ export function renderRemediationPanelMarkup(opts: RemediationPanelRenderOptions
       case 'error':
         return `<span class="metric-pill critical">Remediation Error</span>`;
       default:
-        return `<span class="metric-pill">Ready · Surgical Patch + Closed-Loop Verify</span>`;
+        return `<span class="metric-pill">Ready · Auto-Patch &amp; Verify</span>`;
     }
   })();
 
@@ -300,16 +300,15 @@ export function renderRemediationPanelMarkup(opts: RemediationPanelRenderOptions
         `;
       })()
     : `<div class="persona-empty-state">
-        <strong>Surgical Remediation Engine</strong> · Synthesizes a minimal, self-contained HTML/CSS/ARIA + plain-language fix via
-        <code>${escapeHtml(reasoningModel)}</code> (automatically escalating to <code>${escapeHtml(escalationModel)}</code> on compound traps or Deep Repair),
-        hot-mounts it into the <strong>After</strong> stage, and re-runs the DOM probe + <code>gemini-decision-2</code> rubrics + autonomous persona to prove resolution.
+        <strong>Automated Code Repair</strong> · Click <strong>${state.autoVerify ? 'Synthesize Patch &amp; Re-Verify' : 'Synthesize Patch'}</strong> — or <strong>Simulate &amp; Fix</strong> in the top toolbar — to generate a minimal HTML, CSS, ARIA, and plain-language fix with
+        <code>${escapeHtml(reasoningModel)}</code> (escalating to <code>${escapeHtml(escalationModel)}</code> on complex traps), mount it in the <strong>After</strong> stage, and verify the repair automatically.
       </div>`;
 
   return `
-    <section class="remediation-panel" aria-label="Surgical Code Remediation and Unified Git Diff">
+    <section class="remediation-panel" aria-label="Automated Code Fix and Unified Diff">
       <div class="remediation-header">
         <div class="remediation-title-group">
-          <div class="triage-eyebrow">Surgical Code Remediation &amp; Closed-Loop Verification</div>
+          <div class="triage-eyebrow">Automated Code Fix &amp; Diff</div>
           <div class="remediation-telemetry">
             ${escalationPillHtml}
             ${phaseBadgeHtml}

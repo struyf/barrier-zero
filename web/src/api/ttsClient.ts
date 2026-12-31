@@ -56,12 +56,17 @@ export function capTtsTranscript(raw: string, maxChars: number = MAX_TTS_TRANSCR
 
 export function isAwaitingRemediationSnapshot(snapshot: ProbeSnapshot | null): boolean {
   if (!snapshot) return true;
-  if (snapshot.visible_copy_sample.includes('After Stage · Ready for Patch')) {
+  const copy = snapshot.visible_copy_sample;
+  if (
+    copy.includes('After · Waiting for Patch') ||
+    copy.includes('Click Simulate & Fix to generate and verify the repaired page here') ||
+    copy.includes('After Stage · Ready for Patch')
+  ) {
     return true;
   }
   if (
     snapshot.nodes.length === 0 &&
-    snapshot.visible_copy_sample.includes('Synthesized remediation patches')
+    (copy.includes('Synthesized remediation patches') || copy.includes('Waiting for Patch'))
   ) {
     return true;
   }
@@ -137,7 +142,7 @@ export function buildScreenReaderTranscript(opts: {
   snapshot: ProbeSnapshot | null;
   personaSession: PersonaSessionState | null;
 }): TtsBuiltTranscript {
-  const { slot, targetTitle, userGoal, snapshot, personaSession } = opts;
+  const { slot, targetTitle, snapshot, personaSession } = opts;
   const title = targetTitle.trim() || 'Target Web Application';
 
   // 1. Live Persona timeline announcements take top priority when steps have executed on this slot.
@@ -169,21 +174,12 @@ export function buildScreenReaderTranscript(opts: {
     };
   }
 
-  // 2. If After stage currently holds the placeholder awaiting patch, generate an honest preview.
+  // 2. If After stage currently holds the placeholder awaiting patch, do not fabricate a readout.
   if (slot === 'after' && isAwaitingRemediationSnapshot(snapshot)) {
-    const cleanGoal = userGoal.trim().replace(/\.$/, '') || 'complete the main task';
-    const parts = [
-      `Remediated preview for ${title}.`,
-      'Main landmark.',
-      'All buttons and form controls announce clear names and keyboard focus states.',
-      'Escape cleanly dismisses dialogs and returns focus to the trigger control.',
-      `Primary action clearly labeled in plain language to ${cleanGoal}.`,
-      'Zero keyboard traps or unlabeled controls detected.',
-    ];
     return {
-      transcript: joinUniqueSentences(parts),
+      transcript: '',
       source: 'remediation_preview',
-      sourceLabel: 'Expected Remediated Readout (mount or run patch in After stage for live DOM)',
+      sourceLabel: 'Waiting for patch',
       defectCount: 0,
     };
   }

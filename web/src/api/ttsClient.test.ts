@@ -1,6 +1,9 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
-import { renderTtsProofPanelMarkup } from '../studio/TtsProofPanel';
+import {
+  renderLiveCaptionBannerMarkup,
+  renderTtsProofPanelMarkup,
+} from '../studio/TtsProofPanel';
 import type { PersonaSessionState, ProbeSnapshot } from '../types/contracts';
 import {
   MAX_TTS_TRANSCRIPT_CHARS,
@@ -258,7 +261,7 @@ describe('ttsClient & TtsProofPanel', () => {
     } satisfies Partial<TtsApiError>);
   });
 
-  it('renders Before and After screen-reader audio controls and cache telemetry in TtsProofPanel', () => {
+  it('renders Before and After blind-user audio controls, disables After until patched, and renders live captions', () => {
     const beforeState = {
       ...createInitialTtsSlotState('Kore'),
       status: 'ready' as const,
@@ -286,6 +289,7 @@ describe('ttsClient & TtsProofPanel', () => {
       comparing: false,
       before: beforeState,
       after: afterState,
+      hasMountedAfterPatch: true,
       stepAudioStatus: {
         activeKey: null,
         loading: false,
@@ -299,18 +303,68 @@ describe('ttsClient & TtsProofPanel', () => {
     const doc = dom.window.document;
 
     expect(doc.querySelector('#tts-telemetry')?.textContent).toContain('gemini-3.8-flash-tts');
+    expect(doc.querySelector('#tts-telemetry')?.textContent).not.toContain('SHA-256 WAV Cache');
     expect(doc.querySelector('#tts-play-before-btn')?.textContent).toContain(
-      'Hear Broken Screen Reader (Before)'
+      'Hear Blind User (Before)'
     );
     expect(doc.querySelector('#tts-play-after-btn')?.textContent).toContain(
-      'Stop Remediated Audio'
+      'Stop Blind User Audio (After)'
     );
-    expect(doc.querySelector('[data-tts-card="before"]')?.textContent).toContain(
-      'X-TTS-Cache: MISS'
-    );
-    expect(doc.querySelector('[data-tts-card="after"]')?.textContent).toContain(
-      'X-TTS-Cache: HIT'
-    );
+    expect(doc.querySelector('[data-tts-card="before"]')?.textContent).toContain('Live Audio');
+    expect(doc.querySelector('[data-tts-card="after"]')?.textContent).toContain('Cached Audio');
     expect(doc.querySelectorAll('a[download$=".wav"]')).toHaveLength(2);
+
+    // Unpatched After placeholder disables After audio button & compare button
+    const unpatchedHtml = renderTtsProofPanelMarkup({
+      ttsModel: 'gemini-3.8-flash-tts',
+      selectedVoice: 'Kore',
+      comparing: false,
+      before: beforeState,
+      after: createInitialTtsSlotState('Kore'),
+      hasMountedAfterPatch: false,
+      stepAudioStatus: {
+        activeKey: null,
+        loading: false,
+        playing: false,
+        cacheStatus: null,
+        error: null,
+      },
+    });
+    const unpatchedDom = new JSDOM(unpatchedHtml);
+    const afterBtn = unpatchedDom.window.document.querySelector<HTMLButtonElement>(
+      '#tts-play-after-btn'
+    );
+    const compareBtn = unpatchedDom.window.document.querySelector<HTMLButtonElement>(
+      '#tts-compare-ab-btn'
+    );
+    expect(afterBtn?.disabled).toBe(true);
+    expect(compareBtn?.disabled).toBe(true);
+    expect(unpatchedDom.window.document.querySelector('[data-tts-card="after"]')?.textContent).toContain(
+      'Waiting for patch'
+    );
+
+    // Live caption banner renders speaker + transcript when playing and collapses when inactive
+    const captionHtml = renderLiveCaptionBannerMarkup({
+      active: true,
+      loading: false,
+      slot: 'before',
+      speakerLabel: 'Blind User Screen Reader · Before (Broken Page)',
+      voice: 'Kore',
+      transcript: 'Dialog open. Focus trapped. Button, unlabeled.',
+    });
+    expect(captionHtml).toContain('Blind User Screen Reader · Before (Broken Page)');
+    expect(captionHtml).toContain('Dialog open. Focus trapped. Button, unlabeled.');
+    expect(captionHtml).toContain('id="live-caption-stop-btn"');
+
+    expect(
+      renderLiveCaptionBannerMarkup({
+        active: false,
+        loading: false,
+        slot: 'before',
+        speakerLabel: 'Blind User Screen Reader',
+        voice: 'Kore',
+        transcript: 'Hidden',
+      })
+    ).toBe('');
   });
 });

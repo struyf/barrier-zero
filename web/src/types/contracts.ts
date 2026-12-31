@@ -159,7 +159,6 @@ export type QuickDemoStageId =
   | 'probe'
   | 'triage'
   | 'persona_before'
-  | 'tts_before'
   | 'patch'
   | 'verify';
 
@@ -209,6 +208,7 @@ export interface QuickDemoState {
     modelUsed: string | null;
     escalated: boolean;
     ttsReady: boolean;
+    resolved: boolean | null;
   };
 }
 

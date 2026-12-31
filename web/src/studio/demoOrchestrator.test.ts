@@ -97,7 +97,7 @@ const SAMPLE_REMEDIATION: RemediateResponse = {
 };
 
 describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
-  it('executes all 6 stages in exact order and produces a verified closed-loop pass', async () => {
+  it('executes all 5 non-blocking stages in exact order without blocking on TTS and produces a verified pass', async () => {
     const callOrder: string[] = [];
     const snapshots: QuickDemoState[] = [];
     let clock = 1000;
@@ -145,10 +145,6 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         callOrder.push('persona_before');
         return beforePersona;
       },
-      runTtsProofBefore: async () => {
-        callOrder.push('tts_before');
-        return { ok: true, cacheStatus: 'MISS', detail: 'Played WAV (MISS)' };
-      },
       runPatchAndMount: async () => {
         callOrder.push('patch');
         return { remediation: SAMPLE_REMEDIATION, afterSnapshot: AFTER_SNAP };
@@ -163,11 +159,11 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       'probe',
       'triage',
       'persona_before',
-      'tts_before',
       'patch',
       'verify',
     ]);
     expect(finalState.phase).toBe('completed');
+    expect(finalState.stages).toHaveLength(5);
     expect(finalState.stages.every((s) => s.status === 'done')).toBe(true);
     expect(finalState.summaryMetrics).toMatchObject({
       beforeDefects: 2,
@@ -178,27 +174,29 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       afterPersona: 'goal_reached',
       modelUsed: 'gemini-4-neon',
       escalated: true,
-      ttsReady: true,
+      resolved: true,
     });
     expect(finalState.totalElapsedMs).toBeGreaterThan(0);
-    expect(snapshots.length).toBeGreaterThanOrEqual(7);
+    expect(snapshots.length).toBeGreaterThanOrEqual(6);
   });
 
-  it('continues smoothly to Patch and Re-Verify when browser blocks TTS autoplay', async () => {
+  it('never shows green Fixed & Verified badge when verification is partial', async () => {
     const controller = new AbortController();
-    const afterPersona = {
+    const blockedAfterPersona = {
       ...createInitialPersonaSession('maya', 6),
-      status: 'goal_reached' as const,
-      current_step: 1,
+      status: 'blocked' as const,
+      current_step: 2,
+      final_barrier_summary: 'Still blocked',
     };
-    const verification = computeVerificationSummary({
+    const partialVerification = computeVerificationSummary({
       beforeSnap: BEFORE_SNAP,
       afterSnap: AFTER_SNAP,
       beforeTriage: BEFORE_TRIAGE,
       afterTriage: AFTER_TRIAGE,
       beforePersona: { ...createInitialPersonaSession('maya', 6), status: 'blocked' },
-      afterPersona,
+      afterPersona: blockedAfterPersona,
     });
+    expect(partialVerification.resolved).toBe(false);
 
     const finalState = await runClosedLoopDemoSequence({
       targetTitle: 'Civic Portal',
@@ -212,27 +210,34 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         status: 'blocked',
         current_step: 2,
       }),
-      runTtsProofBefore: async () => ({
-        ok: true,
-        autoplayBlocked: true,
-        cacheStatus: 'HIT',
-        detail: 'WAV ready (HIT) · click Play to hear',
-      }),
       runPatchAndMount: async () => ({
         remediation: SAMPLE_REMEDIATION,
         afterSnapshot: AFTER_SNAP,
       }),
       runVerifyAfter: async () => ({
         afterTriage: AFTER_TRIAGE,
-        afterPersona,
-        verification,
+        afterPersona: blockedAfterPersona,
+        verification: partialVerification,
       }),
     });
 
     expect(finalState.phase).toBe('completed');
-    const ttsStage = finalState.stages.find((s) => s.id === 'tts_before');
-    expect(ttsStage?.status).toBe('warning');
-    expect(finalState.summaryMetrics.ttsReady).toBe(true);
+    expect(finalState.summaryMetrics.resolved).toBe(false);
+
+    const partialHtml = renderQuickDemoPanelMarkup({
+      demo: finalState,
+      activeTargetTitle: 'Civic Portal',
+      selectedPersonaLabel: 'Maya',
+      canRunDemo: true,
+      geminiKeyConfigured: true,
+      globalNotice: null,
+      hasMountedAfterPatch: true,
+    });
+    expect(partialHtml).toContain('Partial Fix');
+    expect(partialHtml).toContain('is-partial');
+    expect(partialHtml).not.toContain('Fixed &amp; Verified');
+    expect(partialHtml).toContain('Hear Blind User (Before)');
+    expect(partialHtml).toContain('Hear Blind User (After)');
   });
 
   it('halts cleanly on AbortController cancellation without executing subsequent stages', async () => {
@@ -251,7 +256,6 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         controller.abort();
         return { ...createInitialPersonaSession('arthur', 6), status: 'stopped', current_step: 1 };
       },
-      runTtsProofBefore: async () => ({ ok: true, detail: 'should not run' }),
       runPatchAndMount: patchSpy,
       runVerifyAfter: verifySpy,
     });
@@ -280,7 +284,6 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         );
       },
       runPersonaBefore: personaSpy,
-      runTtsProofBefore: async () => ({ ok: true, detail: '' }),
       runPatchAndMount: async () => ({
         remediation: SAMPLE_REMEDIATION,
         afterSnapshot: AFTER_SNAP,
@@ -333,7 +336,7 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       globalNotice: null,
     });
     const runDom = new JSDOM(runningHtml);
-    expect(runDom.window.document.querySelectorAll('[data-demo-stage]')).toHaveLength(6);
+    expect(runDom.window.document.querySelectorAll('[data-demo-stage]')).toHaveLength(5);
     expect(runDom.window.document.querySelector('#stop-full-demo-inline-btn')).not.toBeNull();
 
     const errorDemo: QuickDemoState = {
@@ -396,19 +399,66 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       expect(headerText).not.toContain('0 output tokens');
       expect(headerText).not.toContain('DOM Physics Probe');
 
+      // 3-second clarity strip directly beneath slim topbar
+      const clarityStrip = root.querySelector('#clarity-strip');
+      expect(clarityStrip?.textContent?.trim()).toBe(
+        'Watch AI test your UI as a blind, low-vision, or non-native user — then auto-patch the code and verify the fix.'
+      );
+
       // Primary CTA button exists in topbar
       const ctaBtn = header?.querySelector<HTMLButtonElement>('#run-full-demo-btn');
       expect(ctaBtn).not.toBeNull();
 
-      // Side-by-side Before and After iframes appear before the 3-tab bottom drawer
+      // Side-by-side Before and After iframes appear before the 3-tab bottom drawer,
+      // and live caption slot sits right above the split stage
       const main = root.querySelector('main.studio-main')!;
       const children = Array.from(main.children);
+      const captionIdx = children.findIndex((el) => el.id === 'live-caption-slot');
       const stageIdx = children.findIndex((el) => el.classList.contains('split-stage-grid'));
       const drawerIdx = children.findIndex((el) => el.classList.contains('workbench-drawer'));
-      expect(stageIdx).toBeGreaterThanOrEqual(0);
+      expect(captionIdx).toBeGreaterThanOrEqual(0);
+      expect(stageIdx).toBeGreaterThan(captionIdx);
       expect(drawerIdx).toBeGreaterThan(stageIdx);
       expect(root.querySelector('#iframe-before')).not.toBeNull();
       expect(root.querySelector('#iframe-after')).not.toBeNull();
+
+      // Manual debug controls are hidden by default and toggle cleanly via "Manual Controls"
+      const manualBars = Array.from(root.querySelectorAll<HTMLElement>('[data-manual-controls-bar]'));
+      expect(manualBars).toHaveLength(2);
+      expect(manualBars.every((bar) => bar.hidden)).toBe(true);
+      const manualToggleBtn = root.querySelector<HTMLButtonElement>('#toggle-manual-controls-btn');
+      expect(manualToggleBtn?.textContent?.trim()).toBe('Manual Controls');
+      manualToggleBtn?.click();
+      expect(manualBars.every((bar) => !bar.hidden)).toBe(true);
+      manualToggleBtn?.click();
+      expect(manualBars.every((bar) => bar.hidden)).toBe(true);
+
+      // Lower panels omit raw API jargon
+      const lowerText = root.querySelector('#workbench-drawer')?.textContent ?? '';
+      expect(lowerText).not.toContain('store: true');
+      expect(lowerText).not.toContain('previous_interaction_id');
+      expect(lowerText).not.toContain('SHA-256 WAV Cache');
+
+      // Unpatched After placeholder telemetry displays "Waiting for patch" instead of "0 defects"
+      const placeholderSnap: ProbeSnapshot = {
+        viewport_mode: 'desktop',
+        viewport_width: 600,
+        viewport_height: 540,
+        active_node_id: null,
+        modal_trap_detected: false,
+        nodes: [],
+        defects: [],
+        visible_copy_sample:
+          'After · Waiting for Patch Click Simulate & Fix to generate and verify the repaired page here.',
+      };
+      (
+        app as unknown as {
+          renderStageTelemetry: (slot: 'before' | 'after', snap: ProbeSnapshot) => void;
+        }
+      ).renderStageTelemetry('after', placeholderSnap);
+      const afterMetaText = root.querySelector('#meta-after')?.textContent ?? '';
+      expect(afterMetaText).toContain('Waiting for patch');
+      expect(afterMetaText).not.toContain('0 defects');
 
       // 3-tab bottom drawer switches cleanly between Agent & Audio, Rubric Scores, and Code Diff
       const drawerTabs = Array.from(
