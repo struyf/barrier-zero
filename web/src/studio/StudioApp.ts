@@ -1,4 +1,12 @@
 import {
+  DEFAULT_PERSONA_MAX_STEPS,
+  PERSONA_PROFILES,
+  createInitialPersonaSession,
+  executeSinglePersonaTurn,
+  runPersonaSessionLoop,
+  type PersonaStepDriver,
+} from '../api/personaClient';
+import {
   CUSTOM_STARTER_HTML,
   MAX_CUSTOM_HTML_BYTES,
   TargetApiError,
@@ -11,11 +19,15 @@ import {
 import { TriageApiError, runRubricTriage } from '../api/triageClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
+import { renderPersonaPanelMarkup } from './PersonaPanel';
 import { renderTriagePanelMarkup } from './TriagePanel';
 import type {
   ActionExecutionResult,
   ActiveTargetContext,
   HealthResponse,
+  PersonaId,
+  PersonaSessionState,
+  PersonaTimelineEntry,
   ProbeActionType,
   ProbeDefect,
   ProbeSnapshot,
@@ -100,9 +112,17 @@ export class StudioApp {
   private drawerOpen = false;
   private triageSlot: StageSlot = 'before';
   private decisionModelName = 'gemini-decision-2';
+  private reasoningModelName = 'gemini-helium';
   private triageState: Record<StageSlot, TriageSlotState> = {
     before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
     after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
+  };
+  private personaSlot: StageSlot = 'before';
+  private selectedPersona: PersonaId = 'maya';
+  private personaAbortController: AbortController | null = null;
+  private personaState: Record<StageSlot, PersonaSessionState> = {
+    before: createInitialPersonaSession('maya', DEFAULT_PERSONA_MAX_STEPS),
+    after: createInitialPersonaSession('maya', DEFAULT_PERSONA_MAX_STEPS),
   };
 
   private beforeBridge!: SandboxedStageBridge;
@@ -167,7 +187,10 @@ export class StudioApp {
     };
 
     this.clearBanner();
+    this.stopPersonaRun();
+    this.selectedPersona = found.default_persona;
     this.resetTriageState();
+    this.resetPersonaSessions();
     this.renderTargetDock();
     this.updateStageSubtitles(found.title, 'Awaiting remediation patch');
 
@@ -197,7 +220,9 @@ export class StudioApp {
     );
     this.renderStageTelemetry('before', snap);
     this.markTriageStale('before');
+    this.resetPersonaSlot('before');
     this.renderTriagePanel();
+    this.renderPersonaPanel();
     this.renderInspector();
     return snap;
   }
@@ -215,7 +240,9 @@ export class StudioApp {
     );
     this.renderStageTelemetry('after', snap);
     this.markTriageStale('after');
+    this.resetPersonaSlot('after');
     this.renderTriagePanel();
+    this.renderPersonaPanel();
     this.renderInspector();
     return snap;
   }
@@ -226,6 +253,105 @@ export class StudioApp {
 
   getTriageResult(slot: StageSlot): TriageResponse | null {
     return this.triageState[slot].result;
+  }
+
+  getPersonaSession(slot: StageSlot): PersonaSessionState {
+    return this.personaState[slot];
+  }
+
+  setPersona(personaId: PersonaId): void {
+    if (this.isPersonaRunning()) return;
+    this.selectedPersona = personaId;
+    this.resetPersonaSessions();
+    this.announce(`Selected autonomous persona: ${PERSONA_PROFILES[personaId].name}`);
+  }
+
+  stopPersonaRun(): void {
+    if (this.personaAbortController) {
+      this.personaAbortController.abort();
+      this.personaAbortController = null;
+    }
+  }
+
+  resetPersonaSlot(slot: StageSlot): void {
+    if (this.personaState[slot].status === 'running') {
+      this.stopPersonaRun();
+    }
+    this.personaState[slot] = createInitialPersonaSession(
+      this.selectedPersona,
+      DEFAULT_PERSONA_MAX_STEPS
+    );
+    this.renderPersonaPanel();
+  }
+
+  async runPersona(
+    slot: StageSlot,
+    options: { resetBeforeRun?: boolean; stepDelayMs?: number } = {}
+  ): Promise<PersonaSessionState> {
+    if (this.isPersonaRunning()) {
+      this.stopPersonaRun();
+    }
+
+    const existing = this.personaState[slot];
+    const shouldReset =
+      options.resetBeforeRun !== false &&
+      (existing.steps.length > 0 ||
+        existing.persona_id !== this.selectedPersona ||
+        existing.status !== 'idle');
+
+    const initialSession = shouldReset
+      ? createInitialPersonaSession(this.selectedPersona, DEFAULT_PERSONA_MAX_STEPS)
+      : { ...existing, persona_id: this.selectedPersona };
+
+    this.personaSlot = slot;
+    this.personaState[slot] = initialSession;
+    this.renderPersonaPanel();
+
+    const controller = new AbortController();
+    this.personaAbortController = controller;
+    const driver = this.buildPersonaDriver(slot, controller.signal, options.stepDelayMs ?? 380);
+
+    try {
+      const finalState = await runPersonaSessionLoop(initialSession, driver);
+      this.personaState[slot] = finalState;
+      this.renderPersonaPanel();
+      this.announcePersonaOutcome(slot, finalState);
+      return finalState;
+    } finally {
+      if (this.personaAbortController === controller) {
+        this.personaAbortController = null;
+      }
+    }
+  }
+
+  async stepPersonaOnce(slot: StageSlot): Promise<PersonaSessionState> {
+    if (this.isPersonaRunning()) {
+      return this.personaState[slot];
+    }
+
+    this.personaSlot = slot;
+    const current =
+      this.personaState[slot].persona_id === this.selectedPersona
+        ? this.personaState[slot]
+        : createInitialPersonaSession(this.selectedPersona, DEFAULT_PERSONA_MAX_STEPS);
+
+    const controller = new AbortController();
+    this.personaAbortController = controller;
+    const driver = this.buildPersonaDriver(slot, controller.signal, 0);
+
+    try {
+      const { state } = await executeSinglePersonaTurn(current, driver);
+      this.personaState[slot] = state;
+      this.renderPersonaPanel();
+      if (state.status === 'blocked' || state.status === 'goal_reached') {
+        this.announcePersonaOutcome(slot, state);
+      }
+      return state;
+    } finally {
+      if (this.personaAbortController === controller) {
+        this.personaAbortController = null;
+      }
+    }
   }
 
   async runTriage(slot: StageSlot): Promise<TriageResponse | null> {
@@ -344,6 +470,7 @@ export class StudioApp {
       this.markTriageStale('after');
     }
     this.renderTriagePanel();
+    this.renderPersonaPanel();
     this.renderInspector();
     this.announce(`Viewport switched to ${mode}`);
   }
@@ -422,6 +549,7 @@ export class StudioApp {
   }
 
   destroy(): void {
+    this.stopPersonaRun();
     document.removeEventListener('keydown', this.handleGlobalKeydown);
     this.beforeBridge.destroy();
     this.afterBridge.destroy();
@@ -479,6 +607,8 @@ export class StudioApp {
             ${this.renderStageCard('before', 'Before · Target App')}
             ${this.renderStageCard('after', 'After · Remediated')}
           </section>
+
+          <div id="persona-slot" class="persona-slot"></div>
 
           <section class="inspector-dock" aria-label="Deterministic DOM Physics and Accessibility Inspector">
             <div class="inspector-header">
@@ -570,6 +700,7 @@ export class StudioApp {
       onSnapshot: (slot, snap) => {
         this.renderStageTelemetry(slot, snap);
         this.renderTriagePanel();
+        this.renderPersonaPanel();
         this.renderInspector();
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
@@ -579,6 +710,7 @@ export class StudioApp {
       onSnapshot: (slot, snap) => {
         this.renderStageTelemetry(slot, snap);
         this.renderTriagePanel();
+        this.renderPersonaPanel();
         this.renderInspector();
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
@@ -586,6 +718,7 @@ export class StudioApp {
 
     this.renderTargetDock();
     this.renderTriagePanel();
+    this.renderPersonaPanel();
   }
 
   private renderTargetDock(): void {
@@ -1018,10 +1151,12 @@ export class StudioApp {
       const data = (await resp.json()) as HealthResponse;
       dot.className = data.gemini_key_configured ? 'health-dot ok' : 'health-dot warn';
       this.decisionModelName = data.models.decision || 'gemini-decision-2';
+      this.reasoningModelName = data.models.reasoning || 'gemini-helium';
       text.textContent = `${data.models.reasoning} · ${data.models.decision}`;
       const pill = this.mustQuery<HTMLElement>('#health-pill');
       pill.title = `v${data.version} | reasoning=${data.models.reasoning} | escalation=${data.models.escalation} | decision=${data.models.decision} | tts=${data.models.tts}`;
       this.renderTriagePanel();
+      this.renderPersonaPanel();
     } catch {
       dot.className = 'health-dot warn';
       text.textContent = 'Local Probe Mode';
@@ -1274,6 +1409,154 @@ export class StudioApp {
 
     host.querySelector<HTMLButtonElement>('#run-triage-both-btn')?.addEventListener('click', () => {
       void this.runTriageBoth();
+    });
+  }
+
+  private isPersonaRunning(): boolean {
+    return (
+      this.personaState.before.status === 'running' ||
+      this.personaState.after.status === 'running'
+    );
+  }
+
+  private resetPersonaSessions(): void {
+    this.personaState = {
+      before: createInitialPersonaSession(this.selectedPersona, DEFAULT_PERSONA_MAX_STEPS),
+      after: createInitialPersonaSession(this.selectedPersona, DEFAULT_PERSONA_MAX_STEPS),
+    };
+    this.renderPersonaPanel();
+  }
+
+  private buildPersonaDriver(
+    slot: StageSlot,
+    signal: AbortSignal,
+    stepDelayMs: number
+  ): PersonaStepDriver {
+    const bridge = slot === 'before' ? this.beforeBridge : this.afterBridge;
+    const stageTitle =
+      slot === 'before'
+        ? this.activeTarget.title
+        : `${this.activeTarget.title} (After Remediation)`;
+
+    return {
+      slot,
+      targetTitle: stageTitle,
+      userGoal: this.activeTarget.user_goal,
+      getSnapshot: () => this.getSnapshot(slot),
+      executeDomAction: (action, targetNodeId) =>
+        this.executeAction(slot, action, targetNodeId),
+      highlightNode: (nodeId) => bridge.highlightNode(nodeId),
+      abortSignal: signal,
+      stepDelayMs,
+      nowTimestamp: nowStamp,
+      onStateChange: (nextState: PersonaSessionState, latestEntry?: PersonaTimelineEntry) => {
+        this.personaState[slot] = nextState;
+        if (latestEntry) {
+          const actionSummary =
+            latestEntry.action === 'CLICK_ID' && latestEntry.target_node_id
+              ? `${latestEntry.action} ${latestEntry.target_node_id}`
+              : latestEntry.action;
+          this.pushLog(
+            slot,
+            'PERSONA',
+            `[${PERSONA_PROFILES[latestEntry.persona_id].name} step ${latestEntry.step_index}/${latestEntry.max_steps}] ${actionSummary} — ${latestEntry.persona_thought}`,
+            latestEntry.previous_node_id,
+            latestEntry.active_node_id,
+            latestEntry.modal_trap_detected,
+            latestEntry.defect_count
+          );
+          this.renderInspector();
+        }
+        this.renderPersonaPanel();
+        if (latestEntry) {
+          const list = this.root.querySelector<HTMLElement>('#persona-timeline-list');
+          if (list) {
+            list.scrollTop = list.scrollHeight;
+          }
+        }
+      },
+    };
+  }
+
+  private announcePersonaOutcome(slot: StageSlot, state: PersonaSessionState): void {
+    const name = PERSONA_PROFILES[state.persona_id].name;
+    if (state.status === 'blocked') {
+      this.announce(
+        `${name} blocked on ${slot} stage at step ${state.current_step}: ${state.final_barrier_summary ?? 'accessibility barrier encountered'}`
+      );
+    } else if (state.status === 'goal_reached') {
+      this.announce(
+        `${name} completed the goal on ${slot} stage in ${state.current_step} steps.`
+      );
+    } else if (state.status === 'error' && state.error) {
+      this.announce(`Persona agent error: ${state.error}`);
+    }
+  }
+
+  private renderPersonaPanel(): void {
+    const host = this.root.querySelector<HTMLElement>('#persona-slot');
+    if (!host) return;
+
+    host.innerHTML = renderPersonaPanelMarkup({
+      activeSlot: this.personaSlot,
+      selectedPersona: this.selectedPersona,
+      viewportMode: this.viewportMode,
+      reasoningModel: this.reasoningModelName,
+      before: this.personaState.before,
+      after: this.personaState.after,
+      canRunBefore: this.beforeBridge.snapshot !== null,
+      canRunAfter: this.afterBridge.snapshot !== null,
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-persona-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.personaSlot as StageSlot | undefined;
+        if (slot && slot !== this.personaSlot && !this.isPersonaRunning()) {
+          this.personaSlot = slot;
+          this.renderPersonaPanel();
+        }
+      });
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-persona-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.personaId as PersonaId | undefined;
+        if (id && id !== this.selectedPersona) {
+          this.setPersona(id);
+        }
+      });
+    });
+
+    host.querySelector<HTMLButtonElement>('#persona-apply-vp-btn')?.addEventListener('click', () => {
+      const targetMode = PERSONA_PROFILES[this.selectedPersona].recommendedViewport;
+      void this.setViewportMode(targetMode);
+    });
+
+    host.querySelector<HTMLButtonElement>('#run-persona-loop-btn')?.addEventListener('click', () => {
+      void this.runPersona(this.personaSlot);
+    });
+
+    host.querySelector<HTMLButtonElement>('#step-persona-once-btn')?.addEventListener('click', () => {
+      void this.stepPersonaOnce(this.personaSlot);
+    });
+
+    host.querySelector<HTMLButtonElement>('#stop-persona-btn')?.addEventListener('click', () => {
+      this.stopPersonaRun();
+      this.announce('Stopped autonomous persona run');
+    });
+
+    host.querySelector<HTMLButtonElement>('#reset-persona-btn')?.addEventListener('click', () => {
+      this.resetPersonaSlot(this.personaSlot);
+      this.announce(`Reset ${this.personaSlot} persona timeline`);
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-persona-ping-node]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = (btn.dataset.personaPingSlot as StageSlot | undefined) ?? this.personaSlot;
+        const nodeId = btn.dataset.personaPingNode || null;
+        const bridge = slot === 'before' ? this.beforeBridge : this.afterBridge;
+        bridge.highlightNode(nodeId);
+      });
     });
   }
 

@@ -6,6 +6,8 @@ export type ViewportMode =
 
 export type StageSlot = 'before' | 'after';
 
+export type PersonaId = 'maya' | 'arthur' | 'amina';
+
 export type DefectSeverity = 'critical' | 'high' | 'medium' | 'low';
 
 export type DefectKind =
@@ -151,12 +153,90 @@ export interface StudioActionLogEntry {
   id: string;
   timestamp: string;
   slot: StageSlot;
-  action: ProbeActionType | 'PROBE' | 'VIEWPORT' | 'TRIAGE';
+  action: ProbeActionType | 'PROBE' | 'VIEWPORT' | 'TRIAGE' | 'PERSONA';
   effect: string;
   previous_node_id: string | null;
   active_node_id: string | null;
   modal_trap_detected: boolean;
   defect_count: number;
+}
+
+export interface PersonaTokenUsage {
+  total_tokens: number;
+  total_input_tokens: number;
+  total_cached_tokens: number;
+  total_output_tokens: number;
+  total_thought_tokens: number;
+}
+
+export interface PersonaStepRequest {
+  persona_id: PersonaId;
+  target_title?: string;
+  user_goal: string;
+  step_index: number;
+  max_steps: number;
+  previous_interaction_id: string | null;
+  last_action_effect: string | null;
+  probe: ProbeSnapshot;
+}
+
+export interface PersonaStepResponse {
+  interaction_id: string;
+  model: string;
+  latency_ms: number;
+  action: AgentActionType;
+  target_node_id: string | null;
+  persona_thought: string;
+  spoken_screen_reader: string;
+  barrier_summary: string | null;
+  usage: PersonaTokenUsage;
+}
+
+export interface PersonaTimelineEntry {
+  step_index: number;
+  max_steps: number;
+  timestamp: string;
+  slot: StageSlot;
+  persona_id: PersonaId;
+  interaction_id: string;
+  previous_interaction_id: string | null;
+  model: string;
+  latency_ms: number;
+  action: AgentActionType;
+  target_node_id: string | null;
+  persona_thought: string;
+  spoken_screen_reader: string;
+  barrier_summary: string | null;
+  dom_effect: string | null;
+  previous_node_id: string | null;
+  active_node_id: string | null;
+  modal_trap_detected: boolean;
+  defect_count: number;
+  usage: PersonaTokenUsage;
+}
+
+export type PersonaRunStatus =
+  | 'idle'
+  | 'running'
+  | 'goal_reached'
+  | 'blocked'
+  | 'max_steps'
+  | 'stopped'
+  | 'error';
+
+export interface PersonaSessionState {
+  status: PersonaRunStatus;
+  persona_id: PersonaId;
+  max_steps: number;
+  current_step: number;
+  last_interaction_id: string | null;
+  last_action_effect: string | null;
+  total_latency_ms: number;
+  total_tokens: number;
+  cached_tokens: number;
+  final_barrier_summary: string | null;
+  error: string | null;
+  steps: PersonaTimelineEntry[];
 }
 
 export interface DecisionAnswer {

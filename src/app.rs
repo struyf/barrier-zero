@@ -2,6 +2,7 @@ use crate::{
     config::AppConfig,
     fetch_target::{fetch_and_sanitize_target, FetchTargetError, FetchTargetRequest},
     gemini::{GeminiClient, GeminiError},
+    persona::{run_persona_step, PersonaStepRequest, MAX_ALLOWED_STEPS},
     rate_limit::IpRateLimiter,
     targets::{builtin_targets, TargetsResponse},
     triage::{run_triage, TriageRequest},
@@ -225,10 +226,62 @@ async fn triage_handler(
     }
 }
 
+async fn persona_step_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Json(payload): Json<PersonaStepRequest>,
+) -> Response {
+    let client_ip = extract_client_ip(&headers, connect_info);
+    if !state.limiter.check_and_consume(client_ip, 1.0) {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Rate limit exceeded for this IP; please wait a moment and try again.",
+        );
+    }
+
+    if payload.user_goal.trim().is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_user_goal",
+            "user_goal must be non-empty when running a persona step.",
+        );
+    }
+
+    if payload.step_index == 0 || payload.max_steps == 0 || payload.max_steps > MAX_ALLOWED_STEPS {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_step_bounds",
+            format!(
+                "step_index must be >= 1 and max_steps must be between 1 and {MAX_ALLOWED_STEPS}."
+            ),
+        );
+    }
+
+    if payload.probe.nodes.is_empty()
+        && payload.probe.defects.is_empty()
+        && payload.probe.visible_copy_sample.trim().is_empty()
+        && payload.probe.viewport_width <= 0.0
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_probe_snapshot",
+            "ProbeSnapshot is empty; mount and probe a target before stepping a persona.",
+        );
+    }
+
+    match run_persona_step(&state.gemini, &state.config.reasoning_model, &payload).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => gemini_error_response(err),
+    }
+}
+
 pub fn build_api_router(state: AppState) -> Router {
     let mutation_routes = Router::new()
         .route("/api/fetch-target", post(fetch_target_handler))
         .route("/api/triage", post(triage_handler))
+        .route("/api/persona/step", post(persona_step_handler))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES));
 
     Router::new()
@@ -591,5 +644,270 @@ mod tests {
         let bytes = missing_key_resp.into_body().collect().await.unwrap().to_bytes();
         let json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["code"], "gemini_not_configured");
+    }
+
+    #[tokio::test]
+    async fn persona_step_endpoint_chains_stateful_interactions_with_store_true() {
+        use axum::{
+            extract::State as AxumState,
+            http::HeaderMap as AxumHeaders,
+            routing::post as axum_post,
+            Json as AxumJson, Router as AxumRouter,
+        };
+        use serde_json::json;
+        use tokio::sync::Mutex;
+
+        type CapturedInteractions = Arc<Mutex<Vec<(String, Value)>>>;
+
+        let captured: CapturedInteractions = Arc::new(Mutex::new(Vec::new()));
+        let mock_state = captured.clone();
+
+        let mock_app = AxumRouter::new()
+            .route(
+                "/v1beta/interactions",
+                axum_post(
+                    |AxumState(log): AxumState<CapturedInteractions>,
+                     headers: AxumHeaders,
+                     AxumJson(body): AxumJson<Value>| async move {
+                        let key = headers
+                            .get("x-goog-api-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        let mut guard = log.lock().await;
+                        let turn = guard.len() + 1;
+                        guard.push((key, body));
+                        drop(guard);
+
+                        if turn == 1 {
+                            AxumJson(json!({
+                                "id": "v1_interaction_turn_1",
+                                "status": "completed",
+                                "steps": [{
+                                    "type": "model_output",
+                                    "content": [{
+                                        "type": "text",
+                                        "text": "{\"action\":\"ESCAPE\",\"target_node_id\":\"\",\"persona_thought\":\"I am inside the help dialog. Trying Escape to close it.\",\"spoken_screen_reader\":\"Dialog: Document Upload Help. Text input, Municipal Dossier Reference.\",\"barrier_summary\":\"\"}"
+                                    }]
+                                }],
+                                "usage": {
+                                    "total_tokens": 520,
+                                    "total_input_tokens": 410,
+                                    "total_cached_tokens": 0,
+                                    "total_output_tokens": 110,
+                                    "total_thought_tokens": 40
+                                }
+                            }))
+                        } else {
+                            AxumJson(json!({
+                                "id": "v1_interaction_turn_2",
+                                "status": "completed",
+                                "steps": [{
+                                    "type": "model_output",
+                                    "content": [{
+                                        "type": "text",
+                                        "text": "{\"action\":\"BLOCKED\",\"target_node_id\":\"\",\"persona_thought\":\"Escape did not close the dialog and the close icon has no accessible name. I am trapped.\",\"spoken_screen_reader\":\"Dialog still open. Escape had no effect. Unlabeled button.\",\"barrier_summary\":\"Modal traps keyboard focus: Escape fails and the close icon button is unlabeled.\"}"
+                                    }]
+                                }],
+                                "usage": {
+                                    "total_tokens": 640,
+                                    "total_input_tokens": 510,
+                                    "total_cached_tokens": 350,
+                                    "total_output_tokens": 130,
+                                    "total_thought_tokens": 45
+                                }
+                            }))
+                        }
+                    },
+                ),
+            )
+            .with_state(mock_state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let mut config = AppConfig::from_env();
+        config.gemini_base_url = format!("http://{addr}");
+        config.gemini_api_key = Some("mock-persona-key-do-not-use".to_string());
+        config.reasoning_model = "gemini-helium".to_string();
+        config.rate_limit_per_min = 30;
+        let gemini = GeminiClient::new(
+            config.gemini_base_url.clone(),
+            config.gemini_api_key.clone(),
+        )
+        .expect("client");
+        let state = AppState {
+            config,
+            gemini,
+            limiter: Arc::new(IpRateLimiter::new(30)),
+        };
+
+        let app = build_api_router(state);
+
+        // Turn 1: initial turn without previous_interaction_id
+        let turn1_payload = json!({
+            "persona_id": "maya",
+            "target_title": "Municipal Housing & Utility Assistance Portal",
+            "user_goal": "Close the help dialog and submit the application",
+            "step_index": 1,
+            "max_steps": 6,
+            "previous_interaction_id": null,
+            "last_action_effect": null,
+            "probe": {
+                "viewport_mode": "desktop",
+                "viewport_width": 1024,
+                "viewport_height": 430,
+                "active_node_id": "bz-11",
+                "modal_trap_detected": true,
+                "nodes": [{
+                    "node_id": "bz-11",
+                    "tag": "input",
+                    "role": "textbox",
+                    "accessible_name": "Municipal Dossier Reference",
+                    "visible_text": "",
+                    "tab_index": 0,
+                    "focusable": true,
+                    "disabled": false,
+                    "rect": { "x": 120, "y": 180, "width": 240, "height": 34 }
+                }],
+                "defects": [{
+                    "kind": "focus_trap",
+                    "severity": "critical",
+                    "node_id": "bz-9",
+                    "detail": "Active modal traps keyboard focus"
+                }],
+                "visible_copy_sample": "Document Upload & Eligibility Help"
+            }
+        });
+
+        let resp1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/persona/step")
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "198.51.100.44")
+                    .body(Body::from(turn1_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        let body1: Value =
+            serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body1["interaction_id"], "v1_interaction_turn_1");
+        assert_eq!(body1["model"], "gemini-helium");
+        assert_eq!(body1["action"], "ESCAPE");
+        assert!(body1["target_node_id"].is_null());
+        assert!(body1["barrier_summary"].is_null());
+
+        // Turn 2: passes previous_interaction_id from Turn 1 and DOM mutation effect
+        let turn2_payload = json!({
+            "persona_id": "maya",
+            "target_title": "Municipal Housing & Utility Assistance Portal",
+            "user_goal": "Close the help dialog and submit the application",
+            "step_index": 2,
+            "max_steps": 6,
+            "previous_interaction_id": "v1_interaction_turn_1",
+            "last_action_effect": "Pressed Escape, but active modal remained open (focus trap confirmed).",
+            "probe": {
+                "viewport_mode": "desktop",
+                "viewport_width": 1024,
+                "viewport_height": 430,
+                "active_node_id": "bz-11",
+                "modal_trap_detected": true,
+                "nodes": [],
+                "defects": [{
+                    "kind": "focus_trap",
+                    "severity": "critical",
+                    "node_id": "bz-9",
+                    "detail": "Modal remained open after Escape key press"
+                }],
+                "visible_copy_sample": "Document Upload & Eligibility Help"
+            }
+        });
+
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/persona/step")
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "198.51.100.44")
+                    .body(Body::from(turn2_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let body2: Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body2["interaction_id"], "v1_interaction_turn_2");
+        assert_eq!(body2["action"], "BLOCKED");
+        assert!(body2["barrier_summary"]
+            .as_str()
+            .unwrap()
+            .contains("Modal traps keyboard focus"));
+        assert_eq!(body2["usage"]["total_cached_tokens"], 350);
+
+        // Verify exact wire contracts on both captured upstream calls
+        let calls = captured.lock().await;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "mock-persona-key-do-not-use");
+        assert_eq!(calls[0].1["model"], "gemini-helium");
+        assert_eq!(calls[0].1["store"], true);
+        assert!(calls[0].1.get("previous_interaction_id").is_none());
+        assert_eq!(calls[0].1["response_format"]["type"], "text");
+        assert_eq!(
+            calls[0].1["response_format"]["mime_type"],
+            "application/json"
+        );
+
+        assert_eq!(calls[1].1["store"], true);
+        assert_eq!(
+            calls[1].1["previous_interaction_id"],
+            "v1_interaction_turn_1"
+        );
+        assert!(calls[1].1["input"]
+            .as_str()
+            .unwrap()
+            .contains("Pressed Escape, but active modal remained open"));
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn persona_step_validates_inputs_and_missing_api_key() {
+        let app = build_api_router(test_state(10));
+
+        // Empty user_goal -> 400
+        let bad_goal = Request::builder()
+            .method("POST")
+            .uri("/api/persona/step")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.77")
+            .body(Body::from(
+                r#"{"persona_id":"arthur","user_goal":"   ","step_index":1,"max_steps":6,"probe":{"viewport_mode":"zoom_200","viewport_width":390,"viewport_height":430}}"#,
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(bad_goal).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // Missing API key -> 503
+        let missing_key = Request::builder()
+            .method("POST")
+            .uri("/api/persona/step")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.77")
+            .body(Body::from(
+                r#"{"persona_id":"amina","user_goal":"Toggle weekend swap","step_index":1,"max_steps":6,"probe":{"viewport_mode":"i18n_expand_35","viewport_width":600,"viewport_height":430,"visible_copy_sample":"Shift Swap"}}"#,
+            ))
+            .unwrap();
+        let resp2 = app.oneshot(missing_key).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
