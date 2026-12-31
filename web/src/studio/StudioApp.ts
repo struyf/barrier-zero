@@ -17,7 +17,11 @@ import {
   utf8ByteLength,
   validateCustomHtmlInput,
 } from '../api/targetsClient';
-import { TriageApiError, runRubricTriage } from '../api/triageClient';
+import {
+  TriageApiError,
+  runRubricTriage,
+  shouldRecommendNeonEscalation,
+} from '../api/triageClient';
 import {
   DEFAULT_TTS_VOICE,
   TtsApiError,
@@ -52,6 +56,7 @@ import {
 import type {
   ActionExecutionResult,
   ActiveTargetContext,
+  EmpathyLensMode,
   HealthResponse,
   PersonaId,
   PersonaSessionState,
@@ -115,6 +120,166 @@ const KEY_ACTIONS: ReadonlyArray<{ action: ProbeActionType; label: string }> = [
   { action: 'ESCAPE', label: 'Escape' },
 ];
 
+const PATCH_THEATER_JARGON_RE =
+  /\b(pursuant|ordinance|domiciliary|antecedent|solvency|corroborated|arrears|instrumentation|provisional|disbursement|adjudication|attestation|dossier|bilateral|concurrence|remunerated|differential|ratification|contingent|reassignments|sla-tier|statutory|aforementioned|forfeiture|indemnify|notwithstanding|affidavit)\b/i;
+
+function empathyLensForPersona(personaId: PersonaId): Exclude<EmpathyLensMode, 'off'> {
+  switch (personaId) {
+    case 'maya':
+      return 'blind_curtain';
+    case 'arthur':
+      return 'low_vision';
+    case 'amina':
+      return 'cognitive_friction';
+  }
+}
+
+function empathyLensDescription(personaId: PersonaId): string {
+  switch (personaId) {
+    case 'maya':
+      return 'Maya: Screen-reader curtain with focus spotlight & live ARIA readout';
+    case 'arthur':
+      return 'Arthur: Optical low-vision blur & contrast reduction filter';
+    case 'amina':
+      return 'Amina: Amber callouts highlighting bureaucratic jargon & clipped overflow';
+  }
+}
+
+function formatKeystrokeHud(action: ProbeActionType): {
+  keycap: string;
+  tone: 'nav' | 'activate' | 'escape' | 'click';
+} {
+  switch (action) {
+    case 'TAB':
+      return { keycap: 'TAB', tone: 'nav' };
+    case 'SHIFT_TAB':
+      return { keycap: 'SHIFT+TAB', tone: 'nav' };
+    case 'ENTER':
+      return { keycap: 'ENTER', tone: 'activate' };
+    case 'SPACE':
+      return { keycap: 'SPACE', tone: 'activate' };
+    case 'ESCAPE':
+      return { keycap: 'ESC', tone: 'escape' };
+    case 'CLICK_ID':
+      return { keycap: 'CLICK', tone: 'click' };
+  }
+}
+
+interface PatchTheaterCategory {
+  key: string;
+  label: string;
+  countLabel: string;
+  remediationGoal: string;
+  severity: 'critical' | 'high' | 'medium';
+}
+
+function summarizeDetectedBarrierCategories(
+  beforeSnap: ProbeSnapshot | null,
+  beforeTriage: TriageResponse | null
+): PatchTheaterCategory[] {
+  const counts = new Map<string, number>();
+  for (const defect of beforeSnap?.defects ?? []) {
+    counts.set(defect.kind, (counts.get(defect.kind) ?? 0) + 1);
+  }
+  if (beforeSnap?.modal_trap_detected && !counts.has('focus_trap')) {
+    counts.set('focus_trap', 1);
+  }
+
+  const catalog: Array<{
+    key: string;
+    label: string;
+    remediationGoal: string;
+    severity: 'critical' | 'high' | 'medium';
+  }> = [
+    {
+      key: 'focus_trap',
+      label: 'Focus trap',
+      remediationGoal: 'Escape dismissal & accessible close button',
+      severity: 'critical',
+    },
+    {
+      key: 'keyboard_unreachable',
+      label: 'Keyboard-unreachable controls',
+      remediationGoal: 'Semantic <button> controls & Tab order',
+      severity: 'critical',
+    },
+    {
+      key: 'occluded_control',
+      label: 'Occluded controls',
+      remediationGoal: 'Clear sticky-bar spacing & stacking order',
+      severity: 'critical',
+    },
+    {
+      key: 'unlabeled_control',
+      label: 'Unlabeled controls',
+      remediationGoal: 'Descriptive ARIA labels for screen readers',
+      severity: 'high',
+    },
+    {
+      key: 'missing_aria_state',
+      label: 'Missing ARIA states',
+      remediationGoal: 'role="switch" & live aria-checked sync',
+      severity: 'high',
+    },
+    {
+      key: 'clipped_content',
+      label: 'Clipped overflow',
+      remediationGoal: 'Responsive wrap & +35% text expansion fit',
+      severity: 'high',
+    },
+    {
+      key: 'low_contrast',
+      label: 'Low-contrast text',
+      remediationGoal: 'WCAG AA >= 4.5:1 foreground contrast',
+      severity: 'high',
+    },
+    {
+      key: 'small_touch_target',
+      label: 'Small touch targets',
+      remediationGoal: 'Minimum 44×44px accessible hit areas',
+      severity: 'medium',
+    },
+  ];
+
+  const items: PatchTheaterCategory[] = [];
+  for (const entry of catalog) {
+    const count = counts.get(entry.key) ?? 0;
+    if (count > 0) {
+      items.push({
+        key: entry.key,
+        label: entry.label,
+        countLabel: String(count),
+        remediationGoal: entry.remediationGoal,
+        severity: entry.severity,
+      });
+    }
+  }
+
+  const copySample = beforeSnap?.visible_copy_sample ?? '';
+  const plainScore = beforeTriage?.answers.plain_language_clarity?.score ?? 0;
+  if (PATCH_THEATER_JARGON_RE.test(copySample) || plainScore >= 1.0) {
+    items.push({
+      key: 'jargon',
+      label: 'Bureaucratic jargon',
+      countLabel: 'copy',
+      remediationGoal: 'Plain-language rewrite for clarity',
+      severity: 'medium',
+    });
+  }
+
+  if (items.length === 0) {
+    items.push({
+      key: 'hardening',
+      label: 'Semantic & layout hardening',
+      countLabel: 'pass',
+      remediationGoal: 'ARIA roles, contrast, and plain language',
+      severity: 'medium',
+    });
+  }
+
+  return items;
+}
+
 function shortTargetLabel(target: TargetAppSummary): string {
   if (TARGET_SHORT_LABELS[target.id]) {
     return TARGET_SHORT_LABELS[target.id];
@@ -151,8 +316,11 @@ export class StudioApp {
   private readonly root: HTMLElement;
   private viewportMode: ViewportMode = 'desktop';
   private overlaysEnabled = false;
+  private empathyLensActive = false;
   private showManualControls = false;
   private afterIsPlaceholder = true;
+  private keystrokeHudTimers: Record<StageSlot, number | null> = { before: null, after: null };
+  private afterRevealTimer: number | null = null;
   private activeDrawerTab: DrawerTab = 'agent';
   private activeTab: InspectorTab = 'defects';
   private inspectorSlot: StageSlot = 'before';
@@ -301,6 +469,7 @@ export class StudioApp {
     this.selectedPersona = found.default_persona;
     this.afterIsPlaceholder = true;
     this.setOverlays(false);
+    this.setEmpathyLens(false);
     this.triageSlot = 'before';
     this.personaSlot = 'before';
     this.setInspectorSlot('before');
@@ -369,10 +538,19 @@ export class StudioApp {
     html: string,
     options: { isPlaceholder?: boolean } = {}
   ): Promise<ProbeSnapshot> {
+    const wasPlaceholder = this.afterIsPlaceholder;
     this.afterIsPlaceholder = Boolean(options.isPlaceholder);
     const snap = await this.afterBridge.mountHtml(html, this.viewportMode, this.overlaysEnabled);
     if (!options.isPlaceholder && isAwaitingRemediationSnapshot(snap)) {
       this.afterIsPlaceholder = true;
+    }
+    if (!this.afterIsPlaceholder) {
+      if (this.empathyLensActive) {
+        this.setEmpathyLens(false);
+      }
+      if (wasPlaceholder || this.remediationState.phase === 'mounting') {
+        this.triggerAfterRevealFlash();
+      }
     }
     this.pushLog(
       'after',
@@ -537,6 +715,7 @@ export class StudioApp {
               this.setDrawerTab('rubrics');
             } else if (next.activeStageId === 'persona_before') {
               this.setDrawerTab('agent');
+              this.setEmpathyLens(true);
             } else if (next.activeStageId === 'patch') {
               this.setDrawerTab('diff');
             }
@@ -565,6 +744,7 @@ export class StudioApp {
         },
         runPersonaBefore: async (sig) => {
           this.personaSlot = 'before';
+          this.setEmpathyLens(true);
           const session = await this.runPersona('before', {
             resetBeforeRun: true,
             stepDelayMs: 300,
@@ -921,6 +1101,7 @@ export class StudioApp {
     if (this.isPersonaRunning() || this.quickDemoState.phase === 'running') return;
     this.selectedPersona = personaId;
     this.resetPersonaSessions();
+    this.setEmpathyLens(this.empathyLensActive);
     this.syncClarityPersonaPills();
     this.renderAfterPreviewCard();
     this.renderQuickDemoPanel();
@@ -1243,6 +1424,7 @@ export class StudioApp {
     action: ProbeActionType,
     targetNodeId?: string | null
   ): Promise<ActionExecutionResult> {
+    this.flashKeystrokeHud(slot, action, targetNodeId);
     const bridge = slot === 'before' ? this.beforeBridge : this.afterBridge;
     const result = await bridge.executeAction(action, targetNodeId ?? null);
     this.renderStageTelemetry(slot, result.snapshot);
@@ -1279,6 +1461,100 @@ export class StudioApp {
 
   isOverlaysEnabled(): boolean {
     return this.overlaysEnabled;
+  }
+
+  isEmpathyLensActive(): boolean {
+    return this.empathyLensActive;
+  }
+
+  getEffectiveEmpathyLensMode(): EmpathyLensMode {
+    return this.empathyLensActive ? empathyLensForPersona(this.selectedPersona) : 'off';
+  }
+
+  setEmpathyLens(active: boolean): void {
+    this.empathyLensActive = active;
+    const mode = this.getEffectiveEmpathyLensMode();
+    const btn = this.root.querySelector<HTMLButtonElement>('#empathy-lens-btn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(active));
+      btn.dataset.lensMode = mode;
+      btn.textContent = active ? 'Empathy Lens: Active' : 'Empathy Lens: Off';
+      btn.title = `${empathyLensDescription(this.selectedPersona)} (${active ? 'Active' : 'Click to preview'})`;
+    }
+
+    const beforeIframe = this.root.querySelector<HTMLIFrameElement>('#iframe-before');
+    if (beforeIframe) {
+      beforeIframe.classList.toggle('empathy-low-vision', mode === 'low_vision');
+    }
+    if (this.beforeFrame) {
+      this.beforeFrame.dataset.empathyLens = mode;
+    }
+
+    const badge = this.root.querySelector<HTMLElement>('#empathy-lens-badge-before');
+    if (badge) {
+      badge.hidden = mode !== 'low_vision';
+    }
+
+    if (this.beforeBridge) {
+      this.beforeBridge.setEmpathyLens(mode);
+    }
+  }
+
+  flashKeystrokeHud(
+    slot: StageSlot,
+    action: ProbeActionType,
+    targetNodeId?: string | null
+  ): void {
+    const hud = this.root.querySelector<HTMLElement>(`#keystroke-hud-${slot}`);
+    if (!hud) return;
+
+    const existingTimer = this.keystrokeHudTimers[slot];
+    if (existingTimer !== null) {
+      window.clearTimeout(existingTimer);
+      this.keystrokeHudTimers[slot] = null;
+    }
+
+    const formatted = formatKeystrokeHud(action);
+    const nodeSuffix =
+      action === 'CLICK_ID' && targetNodeId
+        ? `<span class="keystroke-node mono">${escapeHtml(targetNodeId)}</span>`
+        : '';
+
+    hud.hidden = false;
+    hud.dataset.action = action;
+    hud.className = `keystroke-hud tone-${formatted.tone}`;
+    hud.innerHTML = `<kbd class="keystroke-cap mono">${escapeHtml(formatted.keycap)}</kbd>${nodeSuffix}`;
+    // Retrigger keyframe animation cleanly when consecutive actions occur rapidly
+    void hud.offsetWidth;
+    hud.classList.add('is-flashing');
+
+    this.keystrokeHudTimers[slot] = window.setTimeout(() => {
+      hud.hidden = true;
+      hud.classList.remove('is-flashing');
+      this.keystrokeHudTimers[slot] = null;
+    }, 1150);
+  }
+
+  private triggerAfterRevealFlash(): void {
+    const flashEl = this.root.querySelector<HTMLElement>('#after-reveal-flash');
+    if (this.afterRevealTimer !== null) {
+      window.clearTimeout(this.afterRevealTimer);
+      this.afterRevealTimer = null;
+    }
+    this.afterFrame.classList.remove('is-reveal-flash');
+    if (flashEl) {
+      flashEl.classList.remove('is-active');
+      void flashEl.offsetWidth;
+      flashEl.classList.add('is-active');
+    }
+    void this.afterFrame.offsetWidth;
+    this.afterFrame.classList.add('is-reveal-flash');
+
+    this.afterRevealTimer = window.setTimeout(() => {
+      this.afterFrame.classList.remove('is-reveal-flash');
+      flashEl?.classList.remove('is-active');
+      this.afterRevealTimer = null;
+    }, 900);
   }
 
   setOverlays(enabled: boolean): void {
@@ -1350,6 +1626,16 @@ export class StudioApp {
     if (this.copiedDiffTimer !== null) {
       window.clearTimeout(this.copiedDiffTimer);
       this.copiedDiffTimer = null;
+    }
+    for (const slot of ['before', 'after'] as const) {
+      if (this.keystrokeHudTimers[slot] !== null) {
+        window.clearTimeout(this.keystrokeHudTimers[slot]!);
+        this.keystrokeHudTimers[slot] = null;
+      }
+    }
+    if (this.afterRevealTimer !== null) {
+      window.clearTimeout(this.afterRevealTimer);
+      this.afterRevealTimer = null;
     }
     document.removeEventListener('keydown', this.handleGlobalKeydown);
     this.beforeBridge.destroy();
@@ -1794,6 +2080,7 @@ export class StudioApp {
       this.selectedPersona = 'maya';
       this.afterIsPlaceholder = true;
       this.setOverlays(false);
+      this.setEmpathyLens(false);
       this.triageSlot = 'before';
       this.personaSlot = 'before';
       this.setInspectorSlot('before');
@@ -1880,6 +2167,7 @@ export class StudioApp {
       this.quickDemoState = createInitialQuickDemoState();
       this.afterIsPlaceholder = true;
       this.setOverlays(false);
+      this.setEmpathyLens(false);
       this.triageSlot = 'before';
       this.personaSlot = 'before';
       this.setInspectorSlot('before');
@@ -1952,6 +2240,18 @@ export class StudioApp {
           }<span class="metric-pill">Scanning…</span>`
         : `<span class="metric-pill warn" data-after-placeholder-badge="true">Waiting for patch</span>`;
 
+    const empathyLensBtnHtml =
+      slot === 'before'
+        ? `<button
+            type="button"
+            id="empathy-lens-btn"
+            class="empathy-lens-btn"
+            aria-pressed="${this.empathyLensActive}"
+            data-lens-mode="${this.getEffectiveEmpathyLensMode()}"
+            title="${escapeHtml(empathyLensDescription(this.selectedPersona))} (Click to preview)"
+          >${this.empathyLensActive ? 'Empathy Lens: Active' : 'Empathy Lens: Off'}</button>`
+        : '';
+
     return `
       <article class="stage-card ${slot}-card" data-stage-card="${slot}">
         <div class="stage-header">
@@ -1959,8 +2259,11 @@ export class StudioApp {
             <span class="slot-badge ${slot}">${escapeHtml(heading)}</span>
             <span class="stage-subtitle" id="stage-subtitle-${slot}"></span>
           </div>
-          <div class="stage-meta-pills" id="meta-${slot}">
-            ${initialMetaHtml}
+          <div class="stage-header-right">
+            ${empathyLensBtnHtml}
+            <div class="stage-meta-pills" id="meta-${slot}">
+              ${initialMetaHtml}
+            </div>
           </div>
         </div>
 
@@ -1973,8 +2276,30 @@ export class StudioApp {
               title="${escapeHtml(heading)} sandboxed viewport"
             ></iframe>
             ${
+              slot === 'before'
+                ? `<div
+                    id="empathy-lens-badge-before"
+                    class="empathy-lens-badge"
+                    role="status"
+                    aria-live="polite"
+                    hidden
+                  >
+                    <span class="empathy-lens-badge-dot" aria-hidden="true"></span>
+                    <span>Low-Vision Simulation</span>
+                  </div>`
+                : ''
+            }
+            <div
+              id="keystroke-hud-${slot}"
+              class="keystroke-hud"
+              data-keystroke-hud="${slot}"
+              aria-hidden="true"
+              hidden
+            ></div>
+            ${
               slot === 'after'
-                ? `<div id="after-preview-overlay" class="after-preview-overlay" aria-label="How BarrierZero repairs this page"></div>`
+                ? `<div id="after-preview-overlay" class="after-preview-overlay" aria-label="How BarrierZero repairs this page"></div>
+                   <div id="after-reveal-flash" class="after-reveal-flash" aria-hidden="true"></div>`
                 : ''
             }
             <div
@@ -2062,6 +2387,16 @@ export class StudioApp {
 
     this.mustQuery<HTMLButtonElement>('#toggle-overlays-btn').addEventListener('click', () => {
       this.setOverlays(!this.overlaysEnabled);
+    });
+
+    this.mustQuery<HTMLButtonElement>('#empathy-lens-btn').addEventListener('click', () => {
+      this.setEmpathyLens(!this.empathyLensActive);
+      const mode = this.getEffectiveEmpathyLensMode();
+      this.announce(
+        this.empathyLensActive
+          ? `Empathy Lens active (${mode.replace(/_/g, ' ')}) on Before stage.`
+          : 'Empathy Lens turned off.'
+      );
     });
 
     this.mustQuery<HTMLButtonElement>('#reprobe-btn').addEventListener('click', () => {
@@ -2647,6 +2982,7 @@ export class StudioApp {
     });
 
     this.syncClarityPersonaPills();
+    this.renderAfterPreviewCard();
     this.renderViewportThoughtPills();
     this.updateDrawerBadges();
   }
@@ -2685,6 +3021,78 @@ export class StudioApp {
     const targetShort = this.shortActiveTargetLabel();
     const running = this.quickDemoState.phase === 'running';
     const activeStage = this.quickDemoState.activeStageId;
+    const isPatchTheater =
+      (running && activeStage === 'patch') ||
+      this.remediationState.phase === 'synthesizing' ||
+      this.remediationState.phase === 'mounting';
+
+    if (isPatchTheater) {
+      const beforeSnap = this.getSnapshot('before');
+      const beforeTriage = this.triageState.before.result;
+      const categories = summarizeDetectedBarrierCategories(beforeSnap, beforeTriage);
+      const willEscalate =
+        this.remediationState.deepRepair ||
+        (beforeTriage ? shouldRecommendNeonEscalation(beforeTriage.answers) : false);
+      const activeModel =
+        this.remediationState.result?.model_used ??
+        (willEscalate ? this.escalationModelName : this.reasoningModelName);
+      const totalBarriers = beforeSnap?.defects.length ?? categories.length;
+      const isMounting = this.remediationState.phase === 'mounting';
+
+      const itemsHtml = categories
+        .map(
+          (cat) => `
+            <li class="patch-theater-item sev-${cat.severity}" data-barrier-category="${escapeHtml(cat.key)}">
+              <span class="patch-theater-dot" aria-hidden="true"></span>
+              <div class="patch-theater-item-body">
+                <div class="patch-theater-item-top">
+                  <strong class="patch-theater-item-label">${escapeHtml(cat.label)}</strong>
+                  <span class="patch-theater-count mono">${escapeHtml(cat.countLabel)}</span>
+                </div>
+                <span class="patch-theater-goal">${escapeHtml(cat.remediationGoal)}</span>
+              </div>
+              <span class="patch-theater-state mono">${isMounting ? 'Mounting' : 'Patching…'}</span>
+            </li>`
+        )
+        .join('');
+
+      overlay.hidden = false;
+      overlay.innerHTML = `
+        <div
+          class="after-preview-card is-patch-theater"
+          id="after-preview-card"
+          data-patch-theater="active"
+        >
+          <div class="patch-theater-head">
+            <div class="patch-theater-synth" role="status" aria-live="polite">
+              <span class="bz-spinner" aria-hidden="true"></span>
+              <span>${isMounting ? 'Hot-Mounting Repaired Page' : 'Synthesizing Live Repair'}</span>
+            </div>
+            <span
+              class="metric-pill ${willEscalate ? 'critical' : 'focus'} patch-theater-model-pill"
+              data-active-model="${escapeHtml(activeModel)}"
+            >${escapeHtml(activeModel)}${willEscalate ? ' · Escalated' : ''}</span>
+          </div>
+
+          <h2 class="after-preview-heading">
+            Repairing ${totalBarriers} detected ${totalBarriers === 1 ? 'barrier' : 'barriers'} on ${escapeHtml(targetShort)}
+          </h2>
+
+          <div class="patch-theater-progress" aria-hidden="true">
+            <div class="patch-theater-progress-bar"></div>
+          </div>
+
+          <ul class="patch-theater-list" aria-label="Detected barrier categories being repaired">
+            ${itemsHtml}
+          </ul>
+
+          <div class="patch-theater-foot mono">
+            <span>Target: 0 DOM defects · Escapable focus · Plain language</span>
+          </div>
+        </div>
+      `;
+      return;
+    }
 
     const step1Class =
       running && (activeStage === 'probe' || activeStage === 'triage' || activeStage === 'persona_before')
@@ -3571,6 +3979,7 @@ export class StudioApp {
       this.announce(`Downloaded ${filename}`);
     });
 
+    this.renderAfterPreviewCard();
     this.renderViewportThoughtPills();
     this.updateDrawerBadges();
   }

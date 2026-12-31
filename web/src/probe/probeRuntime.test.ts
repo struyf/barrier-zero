@@ -530,4 +530,132 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(submitted.snapshot.defects).toHaveLength(0);
     expect(submitted.snapshot.visible_copy_sample).toContain('Swap request queued for Shift #SR-418');
   });
+
+  it('handles BZ_SET_EMPATHY_LENS messages for blind_curtain and cognitive_friction without polluting DOM probe measurements', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <main>
+        <h1>Municipal Housing Portal</h1>
+        <p id="jargon-copy" style="background:#ffffff;color:#0f172a;">
+          Pursuant to Municipal Ordinance 44-B, applicants must attest antecedent solvency thresholds prior to provisional disbursement adjudication.
+        </p>
+        <button id="icon-only-btn" type="button" style="background:#1d4ed8;color:#ffffff;"></button>
+        <button id="labeled-submit" type="button" style="background:#1d4ed8;color:#ffffff;">Submit Application</button>
+        <button id="clipped-nav" type="button" style="background:#1d4ed8;color:#ffffff;white-space:nowrap;overflow:hidden;">Coverage Policy Overflow</button>
+      </main>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 360, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 600, configurable: true });
+
+    const jargonP = doc.getElementById('jargon-copy')!;
+    const iconBtn = doc.getElementById('icon-only-btn') as HTMLButtonElement;
+    const submitBtn = doc.getElementById('labeled-submit') as HTMLButtonElement;
+    const clippedBtn = doc.getElementById('clipped-nav') as HTMLButtonElement;
+
+    mockRect(jargonP, { left: 16, top: 60, width: 328, height: 64 });
+    mockRect(iconBtn, { left: 16, top: 140, width: 48, height: 48 });
+    mockRect(submitBtn, { left: 80, top: 140, width: 180, height: 48 });
+    mockRect(clippedBtn, { left: 260, top: 210, width: 160, height: 48 }); // overflows 360px
+
+    const probe = createProbeInWindow(win, doc, {
+      channelId: 'ch-empathy',
+      viewportMode: 'desktop',
+      showOverlays: false,
+      listenMessages: true,
+    });
+
+    // Capture baseline snapshot with Empathy Lens OFF and Overlays OFF
+    const baseline = probe.runProbe();
+    expect(baseline.defects.filter((d) => d.kind === 'occluded_control')).toHaveLength(0);
+    expect(baseline.defects.filter((d) => d.kind === 'low_contrast')).toHaveLength(0);
+
+    // 1. Activate blind_curtain via postMessage (active_node_id is null -> centered callout + dark backdrop)
+    win.dispatchEvent(
+      new dom.window.MessageEvent('message', {
+        data: {
+          type: 'BZ_SET_EMPATHY_LENS',
+          channel_id: 'ch-empathy',
+          lens_mode: 'blind_curtain',
+        },
+      })
+    );
+
+    const overlayRoot = doc.getElementById('bz-overlay-root');
+    expect(overlayRoot).not.toBeNull();
+    expect(overlayRoot?.style.pointerEvents).toBe('none');
+    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-backdrop"]')).not.toBeNull();
+    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-callout"]')?.textContent).toContain(
+      'Screen Reader Curtain · Press Tab or click Simulate & Fix'
+    );
+    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-speech-box"]')).not.toBeNull();
+
+    // Probe measurements MUST remain identical (no overlay leakage into nodes, defects, or copy sample)
+    const snapCurtainIdle = probe.runProbe();
+    expect(snapCurtainIdle.nodes.length).toBe(baseline.nodes.length);
+    expect(snapCurtainIdle.defects).toEqual(baseline.defects);
+    expect(snapCurtainIdle.visible_copy_sample).toBe(baseline.visible_copy_sample);
+    expect(snapCurtainIdle.visible_copy_sample).not.toContain('Screen Reader Curtain');
+
+    // 2. Focus unlabeled icon button -> spotlight cutout + speech box announces "button — unlabeled"
+    iconBtn.focus();
+    const snapUnlabeled = probe.runProbe();
+    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-spotlight"]')).not.toBeNull();
+    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-callout"]')).toBeNull();
+    const speechBoxUnlabeled = overlayRoot?.querySelector('[data-bz-overlay="blind-speech-box"]');
+    expect(speechBoxUnlabeled?.getAttribute('data-unlabeled')).toBe('true');
+    expect(
+      overlayRoot?.querySelector('[data-bz-overlay="blind-speech-text"]')?.textContent
+    ).toBe('button — unlabeled');
+    expect(snapUnlabeled.defects).toEqual(baseline.defects);
+
+    // 3. Focus labeled button -> speech box announces accessible name & role
+    submitBtn.focus();
+    probe.runProbe();
+    const speechBoxLabeled = overlayRoot?.querySelector('[data-bz-overlay="blind-speech-box"]');
+    expect(speechBoxLabeled?.hasAttribute('data-unlabeled')).toBe(false);
+    expect(
+      overlayRoot?.querySelector('[data-bz-overlay="blind-speech-text"]')?.textContent
+    ).toBe('button — "Submit Application"');
+
+    // 4. Switch to cognitive_friction via postMessage -> highlights jargon & clipped overflow without altering probe math
+    win.dispatchEvent(
+      new dom.window.MessageEvent('message', {
+        data: {
+          type: 'BZ_SET_EMPATHY_LENS',
+          channel_id: 'ch-empathy',
+          lens_mode: 'cognitive_friction',
+        },
+      })
+    );
+
+    expect(overlayRoot?.querySelector('[data-bz-overlay="cognitive-banner"]')).not.toBeNull();
+    const cogBoxes = Array.from(
+      overlayRoot?.querySelectorAll('[data-bz-overlay="cognitive-box"]') ?? []
+    );
+    expect(cogBoxes.some((b) => b.getAttribute('data-friction-kind') === 'jargon')).toBe(true);
+    expect(cogBoxes.some((b) => b.getAttribute('data-friction-kind') === 'clipped')).toBe(true);
+
+    const snapCognitive = probe.runProbe();
+    expect(snapCognitive.nodes.length).toBe(baseline.nodes.length);
+    expect(snapCognitive.defects).toEqual(baseline.defects);
+    expect(snapCognitive.visible_copy_sample).toBe(baseline.visible_copy_sample);
+    expect(snapCognitive.visible_copy_sample).not.toContain('BUREAUCRATIC JARGON');
+
+    // 5. Turn lens off via postMessage -> clears #bz-overlay-root cleanly when showOverlays=false
+    win.dispatchEvent(
+      new dom.window.MessageEvent('message', {
+        data: {
+          type: 'BZ_SET_EMPATHY_LENS',
+          channel_id: 'ch-empathy',
+          lens_mode: 'off',
+        },
+      })
+    );
+    expect(overlayRoot?.children.length).toBe(0);
+
+    probe.destroy();
+  });
 });

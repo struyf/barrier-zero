@@ -6,12 +6,27 @@
     const channelId = opts.channelId || 'bz-default';
     let currentViewportMode = opts.viewportMode || 'desktop';
     let overlaysEnabled = opts.showOverlays !== false;
+    let empathyLensMode = normalizeEmpathyLens(opts.empathyLens);
     let idCounter = 0;
     let highlightedNodeId = null;
     let lastEscapeFailedModal = null;
     let originalTextMap = new WeakMap();
     let expandedTextNodes = [];
     let overlayRoot = null;
+
+    const JARGON_TERM_RE =
+      /\b(pursuant|ordinance|domiciliary|antecedent|solvency|corroborated|arrears|instrumentation|provisional|disbursement|adjudication|attestation|dossier|bilateral|concurrence|remunerated|differential|ratification|contingent|reassignments|sla-tier|statutory|aforementioned|herein|hereof|forfeiture|indemnify|notwithstanding|affidavit|non-compliance|subparagraph|stipulated)\b/i;
+
+    function normalizeEmpathyLens(mode) {
+      if (
+        mode === 'blind_curtain' ||
+        mode === 'low_vision' ||
+        mode === 'cognitive_friction'
+      ) {
+        return mode;
+      }
+      return 'off';
+    }
 
     const NAMED_COLORS = {
       transparent: { r: 0, g: 0, b: 0, a: 0 },
@@ -125,10 +140,11 @@
     function isOverlayElement(el) {
       if (!el || el.nodeType !== 1) return false;
       return Boolean(
-        el.hasAttribute('data-bz-overlay') ||
+        el.id === 'bz-overlay-root' ||
+          el.hasAttribute('data-bz-overlay') ||
           el.hasAttribute('data-bz-probe') ||
           el.hasAttribute('data-bz-mode-style') ||
-          (el.closest && el.closest('[data-bz-overlay]'))
+          (el.closest && el.closest('#bz-overlay-root, [data-bz-overlay]'))
       );
     }
 
@@ -580,7 +596,7 @@
       const all = doc.body.querySelectorAll('*');
       for (let i = 0; i < all.length; i += 1) {
         const cand = all[i];
-        if (!isElementVisible(cand)) continue;
+        if (isOverlayElement(cand) || !isElementVisible(cand)) continue;
         const st = safeComputedStyle(cand);
         if (!st) continue;
         if (st.position === 'fixed' || st.position === 'sticky') {
@@ -808,7 +824,7 @@
       const all = doc.body.querySelectorAll('*');
       for (let i = 0; i < all.length; i += 1) {
         const el = all[i];
-        if (seen.has(el) || !isElementVisible(el)) continue;
+        if (seen.has(el) || isOverlayElement(el) || !isElementVisible(el)) continue;
         const tag = el.tagName.toLowerCase();
         if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'path' || tag === 'br') {
           continue;
@@ -868,7 +884,7 @@
       const els = doc.body.querySelectorAll(selectors);
       for (let i = 0; i < els.length; i += 1) {
         const el = els[i];
-        if (!isElementVisible(el)) continue;
+        if (isOverlayElement(el) || !isElementVisible(el)) continue;
         const txt = extractVisibleText(el);
         if (txt && !seen.has(txt)) {
           seen.add(txt);
@@ -1095,26 +1111,96 @@
         const style = doc.createElement('style');
         style.setAttribute('data-bz-overlay', 'styles');
         style.textContent =
-          '[data-bz-overlay="root"]{position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;}' +
-          '[data-bz-overlay="focus-ring"]{position:fixed;border:2.5px solid #38bdf8;border-radius:6px;box-shadow:0 0 0 3px rgba(56,189,248,0.28),0 0 18px rgba(56,189,248,0.45);transition:transform 210ms cubic-bezier(.22,1,.36,1),width 210ms cubic-bezier(.22,1,.36,1),height 210ms cubic-bezier(.22,1,.36,1),opacity 160ms ease;pointer-events:none;box-sizing:border-box;}' +
+          '#bz-overlay-root,[data-bz-overlay="root"]{position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;}' +
+          '[data-bz-overlay="focus-ring"]{position:fixed;border:2.5px solid #38bdf8;border-radius:6px;box-shadow:0 0 0 3px rgba(56,189,248,0.28),0 0 18px rgba(56,189,248,0.45);transition:transform 210ms cubic-bezier(.22,1,.36,1),width 210ms cubic-bezier(.22,1,.36,1),height 210ms cubic-bezier(.22,1,.36,1),opacity 160ms ease;pointer-events:none;box-sizing:border-box;z-index:4;}' +
           '[data-bz-overlay="focus-pill"]{position:absolute;top:-22px;left:0;background:#0c192c;color:#7dd3fc;border:1px solid #38bdf8;border-radius:4px;padding:1px 6px;font:600 10px/15px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.45);}' +
-          '[data-bz-overlay="defect-box"]{position:fixed;border:1.5px dashed rgba(251,113,133,0.92);background:rgba(251,113,133,0.08);border-radius:4px;box-sizing:border-box;pointer-events:none;}' +
+          '[data-bz-overlay="defect-box"]{position:fixed;border:1.5px dashed rgba(251,113,133,0.92);background:rgba(251,113,133,0.08);border-radius:4px;box-sizing:border-box;pointer-events:none;z-index:2;}' +
           '[data-bz-overlay="defect-box"][data-severity="medium"]{border-color:rgba(251,191,36,0.9);background:rgba(251,191,36,0.08);}' +
           '[data-bz-overlay="defect-tag"]{position:absolute;bottom:-16px;right:0;background:#4c0519;color:#fecdd3;border:1px solid rgba(251,113,133,0.7);border-radius:3px;padding:0 4px;font:700 9px/13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;}' +
           '[data-bz-overlay="defect-box"][data-severity="medium"] [data-bz-overlay="defect-tag"]{background:#451a03;color:#fde68a;border-color:rgba(251,191,36,0.7);}' +
-          '[data-bz-overlay="highlight-ring"]{position:fixed;border:2.5px solid #f472b6;border-radius:6px;box-shadow:0 0 0 4px rgba(244,114,182,0.3);pointer-events:none;box-sizing:border-box;animation:bzPulse 1.1s ease-in-out infinite;}' +
-          '[data-bz-overlay="ripple"]{position:fixed;border-radius:999px;border:2px solid #38bdf8;pointer-events:none;transform:translate(-50%,-50%) scale(0.4);opacity:0.95;animation:bzRipple 520ms ease-out forwards;}' +
+          '[data-bz-overlay="highlight-ring"]{position:fixed;border:2.5px solid #f472b6;border-radius:6px;box-shadow:0 0 0 4px rgba(244,114,182,0.3);pointer-events:none;box-sizing:border-box;z-index:5;animation:bzPulse 1.1s ease-in-out infinite;}' +
+          '[data-bz-overlay="ripple"]{position:fixed;border-radius:999px;border:2px solid #38bdf8;pointer-events:none;z-index:5;transform:translate(-50%,-50%) scale(0.4);opacity:0.95;animation:bzRipple 520ms ease-out forwards;}' +
+          '[data-bz-overlay="blind-backdrop"]{position:fixed;inset:0;background:rgba(6,6,10,0.94);pointer-events:none;z-index:1;}' +
+          '[data-bz-overlay="blind-spotlight"]{position:fixed;border-radius:8px;border:2.5px solid #fafafa;background:transparent;box-shadow:0 0 0 9999px rgba(6,6,10,0.92),0 0 0 4px rgba(250,250,250,0.22),0 0 28px rgba(250,250,250,0.42);transition:left 200ms cubic-bezier(.22,1,.36,1),top 200ms cubic-bezier(.22,1,.36,1),width 200ms cubic-bezier(.22,1,.36,1),height 200ms cubic-bezier(.22,1,.36,1);pointer-events:none;box-sizing:border-box;z-index:1;}' +
+          '[data-bz-overlay="blind-callout"]{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(360px,calc(100% - 36px));padding:18px 20px;border-radius:12px;background:rgba(17,17,20,0.96);border:1px solid rgba(255,255,255,0.22);color:#fafafa;text-align:center;box-shadow:0 18px 46px rgba(0,0,0,0.75);pointer-events:none;z-index:3;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
+          '[data-bz-overlay="blind-callout-eyebrow"]{font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.08em;text-transform:uppercase;color:#a1a1aa;margin-bottom:6px;}' +
+          '[data-bz-overlay="blind-callout-title"]{font:700 14px/1.35 Inter,system-ui,-apple-system,sans-serif;color:#fafafa;margin:0 0 6px;}' +
+          '[data-bz-overlay="blind-callout-sub"]{font:500 12px/1.45 Inter,system-ui,-apple-system,sans-serif;color:#a1a1aa;margin:0;}' +
+          '[data-bz-overlay="blind-speech-box"]{position:fixed;top:12px;left:12px;max-width:min(440px,calc(100% - 116px));padding:11px 14px;border-radius:10px;background:#09090b;border:1.5px solid rgba(250,250,250,0.34);color:#fafafa;box-shadow:0 14px 36px rgba(0,0,0,0.78);pointer-events:none;z-index:6;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
+          '[data-bz-overlay="blind-speech-box"][data-unlabeled="true"]{border-color:rgba(244,63,94,0.88);box-shadow:0 14px 36px rgba(244,63,94,0.24);}' +
+          '[data-bz-overlay="blind-speech-head"]{display:flex;align-items:center;gap:8px;margin-bottom:4px;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.06em;text-transform:uppercase;color:#a1a1aa;}' +
+          '[data-bz-overlay="blind-speech-alert"]{padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.22);border:1px solid rgba(244,63,94,0.65);color:#fecdd3;font-size:9px;}' +
+          '[data-bz-overlay="blind-speech-text"]{font:700 15px/1.35 Inter,system-ui,-apple-system,sans-serif;color:#fafafa;word-break:break-word;}' +
+          '[data-bz-overlay="blind-speech-box"][data-unlabeled="true"] [data-bz-overlay="blind-speech-text"]{color:#fda4af;}' +
+          '[data-bz-overlay="cognitive-banner"]{position:fixed;top:10px;left:10px;padding:5px 10px;border-radius:999px;background:rgba(17,17,20,0.94);border:1px solid rgba(245,158,11,0.65);color:#fcd34d;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.03em;box-shadow:0 6px 18px rgba(0,0,0,0.45);pointer-events:none;z-index:6;}' +
+          '[data-bz-overlay="cognitive-box"]{position:fixed;border:2px solid rgba(245,158,11,0.94);background:rgba(245,158,11,0.14);border-radius:6px;box-sizing:border-box;box-shadow:0 0 0 2px rgba(245,158,11,0.16);pointer-events:none;z-index:3;}' +
+          '[data-bz-overlay="cognitive-tag"]{position:absolute;top:-17px;left:0;background:#451a03;color:#fde68a;border:1px solid rgba(245,158,11,0.82);border-radius:4px;padding:1px 6px;font:700 9px/13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.38);}' +
           '@keyframes bzPulse{0%,100%{opacity:1;}50%{opacity:0.45;}}' +
           '@keyframes bzRipple{0%{transform:translate(-50%,-50%) scale(0.4);opacity:0.95;}100%{transform:translate(-50%,-50%) scale(2.6);opacity:0;}}';
         (doc.head || doc.documentElement).appendChild(style);
       }
 
       const root = doc.createElement('div');
+      root.id = 'bz-overlay-root';
       root.setAttribute('data-bz-overlay', 'root');
       root.setAttribute('aria-hidden', 'true');
+      root.style.pointerEvents = 'none';
       (doc.documentElement || doc.body).appendChild(root);
       overlayRoot = root;
       return root;
+    }
+
+    function isBureaucraticJargonNode(node) {
+      if (!node || !node.visible_text) return false;
+      const tag = String(node.tag || '').toLowerCase();
+      if (
+        tag === 'main' ||
+        tag === 'section' ||
+        tag === 'article' ||
+        tag === 'form' ||
+        tag === 'header' ||
+        tag === 'footer' ||
+        tag === 'nav' ||
+        tag === 'body'
+      ) {
+        return false;
+      }
+      const txt = node.visible_text;
+      if (JARGON_TERM_RE.test(txt)) return true;
+      if (txt.length >= 130) {
+        const longWords = txt.match(/\b[a-zA-Z]{11,}\b/g);
+        if (longWords && longWords.length >= 2) return true;
+      }
+      return false;
+    }
+
+    function formatScreenReaderAnnouncement(activeNode) {
+      if (!activeNode) {
+        return {
+          text: 'No element focused — press Tab or click Simulate & Fix',
+          unlabeled: false,
+        };
+      }
+      const roleLabel =
+        activeNode.role && activeNode.role !== 'generic' ? activeNode.role : activeNode.tag;
+      const name = normalizeText(activeNode.accessible_name);
+      if (!name) {
+        return {
+          text: roleLabel + ' — unlabeled',
+          unlabeled: true,
+        };
+      }
+      let suffix = '';
+      const liveEl = doc.querySelector(
+        '[data-bz-id="' + String(activeNode.node_id).replace(/"/g, '\\"') + '"]'
+      );
+      if (liveEl && liveEl.hasAttribute('aria-checked')) {
+        suffix = liveEl.getAttribute('aria-checked') === 'true' ? ', checked' : ', not checked';
+      }
+      return {
+        text: roleLabel + ' — "' + name + '"' + suffix,
+        unlabeled: false,
+      };
     }
 
     function shortDefectLabel(kind) {
@@ -1142,16 +1228,24 @@
 
     function renderOverlays(snapshot, ripplePoint) {
       const root = ensureOverlayRoot();
-      if (!overlaysEnabled) {
+      const hasIframeLens =
+        empathyLensMode === 'blind_curtain' || empathyLensMode === 'cognitive_friction';
+      if (!overlaysEnabled && !hasIframeLens) {
         root.innerHTML = '';
         return;
       }
 
-      // Preserve existing focus ring element so CSS transition animates smoothly
-      let focusRing = root.querySelector('[data-bz-overlay="focus-ring"]');
+      // Preserve existing focus ring and blind spotlight elements so CSS transitions animate smoothly
+      let focusRing = overlaysEnabled
+        ? root.querySelector('[data-bz-overlay="focus-ring"]')
+        : null;
+      let blindSpotlight =
+        empathyLensMode === 'blind_curtain'
+          ? root.querySelector('[data-bz-overlay="blind-spotlight"]')
+          : null;
       const children = Array.from(root.children);
       for (let i = 0; i < children.length; i += 1) {
-        if (children[i] !== focusRing) {
+        if (children[i] !== focusRing && children[i] !== blindSpotlight) {
           root.removeChild(children[i]);
         }
       }
@@ -1159,6 +1253,116 @@
       const nodeMap = new Map();
       for (let i = 0; i < snapshot.nodes.length; i += 1) {
         nodeMap.set(snapshot.nodes[i].node_id, snapshot.nodes[i]);
+      }
+
+      const activeNode = snapshot.active_node_id ? nodeMap.get(snapshot.active_node_id) : null;
+
+      // Empathy Lens: Maya (blind_curtain)
+      if (empathyLensMode === 'blind_curtain') {
+        if (activeNode && activeNode.rect.width > 0 && activeNode.rect.height > 0) {
+          if (!blindSpotlight) {
+            blindSpotlight = doc.createElement('div');
+            blindSpotlight.setAttribute('data-bz-overlay', 'blind-spotlight');
+            root.appendChild(blindSpotlight);
+          }
+          blindSpotlight.style.left = Math.max(0, activeNode.rect.x - 5) + 'px';
+          blindSpotlight.style.top = Math.max(0, activeNode.rect.y - 5) + 'px';
+          blindSpotlight.style.width = activeNode.rect.width + 10 + 'px';
+          blindSpotlight.style.height = activeNode.rect.height + 10 + 'px';
+        } else {
+          if (blindSpotlight && blindSpotlight.parentNode === root) {
+            root.removeChild(blindSpotlight);
+            blindSpotlight = null;
+          }
+          const backdrop = doc.createElement('div');
+          backdrop.setAttribute('data-bz-overlay', 'blind-backdrop');
+          root.appendChild(backdrop);
+
+          if (!activeNode) {
+            const callout = doc.createElement('div');
+            callout.setAttribute('data-bz-overlay', 'blind-callout');
+            const eyebrow = doc.createElement('div');
+            eyebrow.setAttribute('data-bz-overlay', 'blind-callout-eyebrow');
+            eyebrow.textContent = 'Maya · Blind / Screen Reader Lens';
+            const title = doc.createElement('div');
+            title.setAttribute('data-bz-overlay', 'blind-callout-title');
+            title.textContent = 'Screen Reader Curtain · Press Tab or click Simulate & Fix';
+            const sub = doc.createElement('p');
+            sub.setAttribute('data-bz-overlay', 'blind-callout-sub');
+            sub.textContent =
+              'Visual layout is hidden — only keyboard focus and spoken ARIA labels are perceivable.';
+            callout.appendChild(eyebrow);
+            callout.appendChild(title);
+            callout.appendChild(sub);
+            root.appendChild(callout);
+          }
+        }
+
+        const speech = formatScreenReaderAnnouncement(activeNode);
+        const speechBox = doc.createElement('div');
+        speechBox.setAttribute('data-bz-overlay', 'blind-speech-box');
+        if (speech.unlabeled) {
+          speechBox.setAttribute('data-unlabeled', 'true');
+        }
+        const speechHead = doc.createElement('div');
+        speechHead.setAttribute('data-bz-overlay', 'blind-speech-head');
+        const headLabel = doc.createElement('span');
+        headLabel.textContent = 'Live Screen Reader';
+        speechHead.appendChild(headLabel);
+        if (speech.unlabeled) {
+          const alertBadge = doc.createElement('span');
+          alertBadge.setAttribute('data-bz-overlay', 'blind-speech-alert');
+          alertBadge.textContent = 'MISSING LABEL';
+          speechHead.appendChild(alertBadge);
+        }
+        const speechText = doc.createElement('div');
+        speechText.setAttribute('data-bz-overlay', 'blind-speech-text');
+        speechText.textContent = speech.text;
+        speechBox.appendChild(speechHead);
+        speechBox.appendChild(speechText);
+        root.appendChild(speechBox);
+      }
+
+      // Empathy Lens: Amina (cognitive_friction)
+      if (empathyLensMode === 'cognitive_friction') {
+        const banner = doc.createElement('div');
+        banner.setAttribute('data-bz-overlay', 'cognitive-banner');
+        banner.textContent = 'Cognitive Friction · Jargon & Clipped Text';
+        root.appendChild(banner);
+
+        for (let i = 0; i < snapshot.nodes.length; i += 1) {
+          const node = snapshot.nodes[i];
+          const isClipped = Boolean(node.clipped_x || node.clipped_y);
+          const isJargon = isBureaucraticJargonNode(node);
+          if (!isClipped && !isJargon) continue;
+          if (node.rect.width <= 0 || node.rect.height <= 0) continue;
+
+          const box = doc.createElement('div');
+          box.setAttribute('data-bz-overlay', 'cognitive-box');
+          box.setAttribute(
+            'data-friction-kind',
+            isClipped && isJargon ? 'both' : isClipped ? 'clipped' : 'jargon'
+          );
+          box.style.left = node.rect.x - 3 + 'px';
+          box.style.top = node.rect.y - 3 + 'px';
+          box.style.width = node.rect.width + 6 + 'px';
+          box.style.height = node.rect.height + 6 + 'px';
+
+          const tag = doc.createElement('span');
+          tag.setAttribute('data-bz-overlay', 'cognitive-tag');
+          tag.textContent =
+            isClipped && isJargon
+              ? 'JARGON · CLIPPED'
+              : isClipped
+                ? 'CLIPPED OVERFLOW'
+                : 'BUREAUCRATIC JARGON';
+          box.appendChild(tag);
+          root.appendChild(box);
+        }
+      }
+
+      if (!overlaysEnabled) {
+        return;
       }
 
       // Defect outlines (group by node_id so badges don't stack messily)
@@ -1213,7 +1417,6 @@
       }
 
       // Animated focus ring
-      const activeNode = snapshot.active_node_id ? nodeMap.get(snapshot.active_node_id) : null;
       if (activeNode && activeNode.rect.width > 0 && activeNode.rect.height > 0) {
         if (!focusRing) {
           focusRing = doc.createElement('div');
@@ -1535,6 +1738,20 @@
         } else if (msg.type === 'BZ_SET_OVERLAYS') {
           overlaysEnabled = Boolean(msg.show_overlays);
           runProbe();
+        } else if (msg.type === 'BZ_SET_EMPATHY_LENS') {
+          empathyLensMode = normalizeEmpathyLens(msg.lens_mode);
+          const snapshot = runProbe();
+          if (msg.request_id && win.parent && win.parent !== win) {
+            win.parent.postMessage(
+              {
+                type: 'BZ_PROBE_RESULT',
+                channel_id: channelId,
+                request_id: msg.request_id,
+                snapshot: snapshot,
+              },
+              '*'
+            );
+          }
         } else if (msg.type === 'BZ_HIGHLIGHT_NODE') {
           highlightedNodeId = msg.node_id || null;
           runProbe();
@@ -1554,11 +1771,29 @@
       }
     }
 
+    function handleResize() {
+      if (
+        overlaysEnabled ||
+        empathyLensMode === 'blind_curtain' ||
+        empathyLensMode === 'cognitive_friction'
+      ) {
+        runProbe();
+      }
+    }
+
+    function handleFocusChange() {
+      if (empathyLensMode === 'blind_curtain') {
+        runProbe();
+      }
+    }
+
     if (opts.listenMessages !== false && typeof win.addEventListener === 'function') {
       win.addEventListener('message', handleMessage);
-      win.addEventListener('resize', function () {
-        if (overlaysEnabled) runProbe();
-      });
+      win.addEventListener('resize', handleResize);
+      if (typeof doc.addEventListener === 'function') {
+        doc.addEventListener('focusin', handleFocusChange);
+        doc.addEventListener('focusout', handleFocusChange);
+      }
     }
 
     applyViewportMode(currentViewportMode);
@@ -1586,6 +1821,10 @@
         overlaysEnabled = Boolean(enabled);
         return runProbe();
       },
+      setEmpathyLens: function (mode) {
+        empathyLensMode = normalizeEmpathyLens(mode);
+        return runProbe();
+      },
       highlightNode: function (nodeId) {
         highlightedNodeId = nodeId || null;
         return runProbe();
@@ -1594,6 +1833,11 @@
       destroy: function () {
         if (typeof win.removeEventListener === 'function') {
           win.removeEventListener('message', handleMessage);
+          win.removeEventListener('resize', handleResize);
+        }
+        if (typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('focusin', handleFocusChange);
+          doc.removeEventListener('focusout', handleFocusChange);
         }
       },
     };

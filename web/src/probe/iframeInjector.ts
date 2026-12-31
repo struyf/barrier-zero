@@ -1,10 +1,11 @@
 import probeRuntimeSource from './probeRuntime.js?raw';
-import type { ViewportMode } from '../types/contracts';
+import type { EmpathyLensMode, ViewportMode } from '../types/contracts';
 
 export interface InjectProbeOptions {
   channelId: string;
   viewportMode: ViewportMode;
   showOverlays: boolean;
+  empathyLens?: EmpathyLensMode;
 }
 
 /**
@@ -24,6 +25,7 @@ export function buildSandboxedSrcdoc(rawHtml: string, options: InjectProbeOption
     channelId: options.channelId,
     viewportMode: options.viewportMode,
     showOverlays: options.showOverlays,
+    empathyLens: options.empathyLens ?? 'off',
   });
 
   const injectedBlock = `

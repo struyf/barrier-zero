@@ -1,6 +1,7 @@
 import probeRuntimeSource from './probeRuntime.js?raw';
 import type {
   ActionExecutionResult,
+  EmpathyLensMode,
   ProbeActionType,
   ProbeSnapshot,
   ViewportMode,
@@ -14,6 +15,7 @@ export interface ProbeInstance {
   ) => ActionExecutionResult;
   applyViewportMode: (mode: ViewportMode) => void;
   setOverlays: (enabled: boolean) => ProbeSnapshot;
+  setEmpathyLens: (mode: EmpathyLensMode) => ProbeSnapshot;
   highlightNode: (nodeId: string | null) => ProbeSnapshot;
   announceReady: () => ProbeSnapshot;
   destroy: () => void;
@@ -26,6 +28,7 @@ type InstallProbeFn = (
     channelId?: string;
     viewportMode?: ViewportMode;
     showOverlays?: boolean;
+    empathyLens?: EmpathyLensMode;
     listenMessages?: boolean;
   }
 ) => ProbeInstance;
@@ -41,6 +44,7 @@ export function createProbeInWindow(
     channelId?: string;
     viewportMode?: ViewportMode;
     showOverlays?: boolean;
+    empathyLens?: EmpathyLensMode;
     listenMessages?: boolean;
   }
 ): ProbeInstance {
@@ -57,6 +61,7 @@ export function createProbeInWindow(
     channelId: options?.channelId ?? 'bz-test',
     viewportMode: options?.viewportMode ?? 'desktop',
     showOverlays: options?.showOverlays ?? true,
+    empathyLens: options?.empathyLens ?? 'off',
     listenMessages: options?.listenMessages ?? false,
   });
 }

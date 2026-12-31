@@ -8,6 +8,12 @@ export type StageSlot = 'before' | 'after';
 
 export type PersonaId = 'maya' | 'arthur' | 'amina';
 
+export type EmpathyLensMode =
+  | 'off'
+  | 'blind_curtain'
+  | 'low_vision'
+  | 'cognitive_friction';
+
 export type DefectSeverity = 'critical' | 'high' | 'medium' | 'low';
 
 export type DefectKind =
@@ -527,6 +533,12 @@ export type HostToIframeMessage =
       type: 'BZ_HIGHLIGHT_NODE';
       channel_id: string;
       node_id: string | null;
+    }
+  | {
+      type: 'BZ_SET_EMPATHY_LENS';
+      channel_id: string;
+      lens_mode: EmpathyLensMode;
+      request_id?: string;
     };
 
 export type IframeToHostMessage =

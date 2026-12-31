@@ -1104,4 +1104,140 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('toggles Interactive Empathy Lens across Maya, Arthur, and Amina, flashes Keystroke HUD, and shows Live Patch Theater with emerald reveal flash', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            setEmpathyLens: (mode: string) => void;
+            executeAction: (action: string, target?: string | null) => Promise<unknown>;
+          };
+        }
+      ).beforeBridge;
+      const afterBridge = (
+        app as unknown as {
+          afterBridge: {
+            mountHtml: (html: string, mode: string, showOverlays: boolean) => Promise<ProbeSnapshot>;
+          };
+        }
+      ).afterBridge;
+
+      const lensSpy = vi.spyOn(beforeBridge, 'setEmpathyLens');
+      beforeBridge.lastSnapshot = BEFORE_SNAP;
+
+      // 1. Empathy Lens toggle button exists in Before stage header and starts Off
+      const lensBtn = root.querySelector<HTMLButtonElement>('#empathy-lens-btn')!;
+      const beforeIframe = root.querySelector<HTMLIFrameElement>('#iframe-before')!;
+      const lowVisionBadge = root.querySelector<HTMLElement>('#empathy-lens-badge-before')!;
+
+      expect(lensBtn).not.toBeNull();
+      expect(lensBtn.textContent?.trim()).toBe('Empathy Lens: Off');
+      expect(lensBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(app.isEmpathyLensActive()).toBe(false);
+      expect(beforeIframe.classList.contains('empathy-low-vision')).toBe(false);
+      expect(lowVisionBadge.hidden).toBe(true);
+
+      // Click toggle for Maya -> blind_curtain
+      lensBtn.click();
+      expect(app.isEmpathyLensActive()).toBe(true);
+      expect(app.getEffectiveEmpathyLensMode()).toBe('blind_curtain');
+      expect(lensBtn.textContent?.trim()).toBe('Empathy Lens: Active');
+      expect(lensBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(lensSpy).toHaveBeenLastCalledWith('blind_curtain');
+
+      // Switch to Arthur while active -> host-level CSS optical filter + Low-Vision Simulation badge
+      app.setPersona('arthur');
+      expect(app.getEffectiveEmpathyLensMode()).toBe('low_vision');
+      expect(beforeIframe.classList.contains('empathy-low-vision')).toBe(true);
+      expect(lowVisionBadge.hidden).toBe(false);
+      expect(lowVisionBadge.textContent).toContain('Low-Vision Simulation');
+      expect(lensSpy).toHaveBeenLastCalledWith('low_vision');
+
+      // Switch to Amina while active -> clears low-vision filter and enables cognitive_friction
+      app.setPersona('amina');
+      expect(app.getEffectiveEmpathyLensMode()).toBe('cognitive_friction');
+      expect(beforeIframe.classList.contains('empathy-low-vision')).toBe(false);
+      expect(lowVisionBadge.hidden).toBe(true);
+      expect(lensSpy).toHaveBeenLastCalledWith('cognitive_friction');
+
+      // 2. Live Keystroke HUD flashes mechanical keycap pills on active viewport
+      const beforeHud = root.querySelector<HTMLElement>('#keystroke-hud-before')!;
+      const afterHud = root.querySelector<HTMLElement>('#keystroke-hud-after')!;
+      expect(beforeHud.hidden).toBe(true);
+
+      app.flashKeystrokeHud('before', 'SHIFT_TAB');
+      expect(beforeHud.hidden).toBe(false);
+      expect(beforeHud.dataset.action).toBe('SHIFT_TAB');
+      expect(beforeHud.textContent).toContain('SHIFT+TAB');
+
+      app.flashKeystrokeHud('before', 'ESCAPE');
+      expect(beforeHud.textContent).toContain('ESC');
+
+      app.flashKeystrokeHud('after', 'CLICK_ID', 'bz-4');
+      expect(afterHud.hidden).toBe(false);
+      expect(afterHud.textContent).toContain('CLICK');
+      expect(afterHud.textContent).toContain('bz-4');
+
+      // 3. Live Patch Theater renders real barrier categories, synthesis indicator, and escalated model pill during Fix phase
+      (app as unknown as { triageState: { before: { result: TriageResponse | null } } }).triageState.before.result =
+        BEFORE_TRIAGE;
+      (app as unknown as { quickDemoState: QuickDemoState }).quickDemoState = {
+        ...createInitialQuickDemoState(),
+        phase: 'running',
+        activeStageId: 'patch',
+      };
+      (app as unknown as { renderAfterPreviewCard: () => void }).renderAfterPreviewCard();
+
+      const theaterCard = root.querySelector<HTMLElement>('#after-preview-card')!;
+      expect(theaterCard.dataset.patchTheater).toBe('active');
+      expect(theaterCard.querySelector('.bz-spinner')).not.toBeNull();
+      expect(theaterCard.querySelector('.patch-theater-model-pill')?.textContent).toContain(
+        'gemini-4-neon'
+      );
+      expect(theaterCard.textContent).toContain('Focus trap');
+      expect(theaterCard.textContent).toContain('Unlabeled controls');
+      expect(theaterCard.textContent).toContain('Bureaucratic jargon');
+
+      // 4. Mounting repaired After page turns off Empathy Lens cleanly and triggers subtle emerald reveal flash
+      vi.spyOn(afterBridge, 'mountHtml').mockResolvedValue(AFTER_SNAP);
+      await app.loadAfterHtml('<!doctype html><html><body><main>Fixed</main></body></html>', {
+        isPlaceholder: false,
+      });
+
+      expect(app.isEmpathyLensActive()).toBe(false);
+      expect(lensBtn.textContent?.trim()).toBe('Empathy Lens: Off');
+      expect(root.querySelector<HTMLElement>('#frame-after')?.classList.contains('is-reveal-flash')).toBe(
+        true
+      );
+      expect(
+        root.querySelector<HTMLElement>('#after-reveal-flash')?.classList.contains('is-active')
+      ).toBe(true);
+
+      // Still manually toggleable after patch mounts
+      lensBtn.click();
+      expect(app.isEmpathyLensActive()).toBe(true);
+      expect(lensBtn.textContent?.trim()).toBe('Empathy Lens: Active');
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      dom.window.close();
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import type {
   ActionExecutionResult,
+  EmpathyLensMode,
   HostToIframeMessage,
   IframeToHostMessage,
   ProbeActionType,
@@ -38,6 +39,7 @@ export class SandboxedStageBridge {
   private lastSnapshot: ProbeSnapshot | null = null;
   private currentMode: ViewportMode = 'desktop';
   private showOverlays = true;
+  private empathyLensMode: EmpathyLensMode = 'off';
   private reqCounter = 0;
 
   constructor(slot: StageSlot, iframe: HTMLIFrameElement, callbacks: StageBridgeCallbacks = {}) {
@@ -83,6 +85,7 @@ export class SandboxedStageBridge {
       channelId: this.channelId,
       viewportMode,
       showOverlays,
+      empathyLens: this.empathyLensMode,
     });
 
     return readyPromise;
@@ -157,6 +160,20 @@ export class SandboxedStageBridge {
       channel_id: this.channelId,
       show_overlays: enabled,
     });
+  }
+
+  setEmpathyLens(mode: EmpathyLensMode): void {
+    this.empathyLensMode = mode;
+    if (!this.ready) return;
+    this.postToIframe({
+      type: 'BZ_SET_EMPATHY_LENS',
+      channel_id: this.channelId,
+      lens_mode: mode,
+    });
+  }
+
+  get empathyLens(): EmpathyLensMode {
+    return this.empathyLensMode;
   }
 
   highlightNode(nodeId: string | null): void {
