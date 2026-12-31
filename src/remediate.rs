@@ -152,7 +152,7 @@ pub fn remediate_json_schema() -> Value {
         "properties": {
             "patched_html": {
                 "type": "string",
-                "description": "Complete, self-contained HTML5 document (<!doctype html> ... </html>) with surgical accessibility, responsive layout, contrast, ARIA, and plain-language fixes applied. Do not wrap in Markdown code fences."
+                "description": "Complete, self-contained, multi-line HTML5 document (<!doctype html> ... </html>) with surgical accessibility, responsive layout, contrast, ARIA, and plain-language fixes applied. MUST preserve multi-line formatting with newline characters (\\n) and matching 2-space indentation from ORIGINAL_HTML. NEVER minify onto a single line and NEVER wrap in Markdown code fences."
             },
             "change_summary": {
                 "type": "string",
@@ -340,9 +340,10 @@ pub fn remediation_system_instruction() -> String {
         Never rely on color alone to communicate urgent/required status — always pair status dots/colors with explicit high-contrast text labels.\n\
      5. PLAIN-LANGUAGE REWRITE: Rewrite dense bureaucratic, legalistic, or institutional jargon into clear, direct, everyday plain language while keeping exact factual meaning, \
         form inputs, and workflows understandable to every resident or worker.\n\
-     6. PRESERVE IDENTITY & WORKING INTERACTIVITY: Keep the app's visual brand identity, layout structure, and interactive JavaScript working end-to-end \
+     6. PRESERVE IDENTITY, MULTI-LINE FORMATTING & WORKING INTERACTIVITY: Keep the app's visual brand identity, layout structure, and interactive JavaScript working end-to-end \
         (opening/closing modals, selecting fare cards, toggling switches, submitting forms with visible confirmation inside an `aria-live=\"polite\"` status element). \
-        Keep edits clean and surgical so the Unified Git Diff is concise and human-reviewable.\n\
+        STRICTLY preserve multi-line formatting with real `\\n` line breaks and matching 2-space indentation from `ORIGINAL_HTML`. \
+        NEVER minify HTML, CSS, or JavaScript onto a single line, and keep all untouched lines identical so the Unified Git Diff produces clean, minimal, multi-hunk surgical diffs.\n\
      7. NEVER include `data-bz-id`, `data-bz-expanded`, or `<script data-bz-probe>` artifacts in `patched_html`, and NEVER wrap `patched_html` in Markdown fences.\n\
      8. Return ONLY valid JSON conforming strictly to the provided response schema."
         .to_string()
@@ -462,6 +463,10 @@ pub fn format_remediation_prompt(req: &RemediateRequest, clean_original_html: &s
         }
     }
 
+    let _ = writeln!(
+        out,
+        "\nFORMATTING REQUIREMENT: Preserve multi-line \\n line breaks and matching indentation from ORIGINAL_HTML. Keep untouched lines identical; do NOT minify patched_html onto a single line."
+    );
     let _ = writeln!(out, "\n=== ORIGINAL_HTML ===");
     let _ = writeln!(out, "{clean_original_html}");
 
@@ -494,6 +499,818 @@ pub fn build_remediation_interaction_request(
     }
 }
 
+/// If `html` contains no raw `\n` newline characters but contains literal `\n` (or `\r\n`)
+/// escape sequences (for example when a model double-escapes newlines inside a JSON string),
+/// restores real `\n` line breaks while leaving `\n` escapes inside `<script>` JS string
+/// literals untouched so JavaScript syntax remains valid.
+pub fn unescape_literal_newlines_if_collapsed(html: &str) -> String {
+    if html.contains('\n') || (!html.contains("\\n") && !html.contains("\\r\\n")) {
+        return html.to_string();
+    }
+
+    let bytes = html.as_bytes();
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0_usize;
+    let mut in_script = false;
+    let mut js_quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        if !in_script {
+            if lower[i..].starts_with("<script") {
+                let after = i + 7;
+                if after < bytes.len()
+                    && matches!(bytes[after], b' ' | b'\t' | b'\r' | b'\n' | b'>')
+                {
+                    if let Some(rel_end) = html[i..].find('>') {
+                        let tag_end = i + rel_end + 1;
+                        out.push_str(&html[i..tag_end]);
+                        i = tag_end;
+                        in_script = true;
+                        js_quote = None;
+                        continue;
+                    }
+                }
+            }
+
+            if html[i..].starts_with("\\r\\n") {
+                out.push('\n');
+                i += 4;
+                continue;
+            }
+            if html[i..].starts_with("\\n") {
+                out.push('\n');
+                i += 2;
+                continue;
+            }
+
+            let ch = html[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            if js_quote.is_none() && lower[i..].starts_with("</script") {
+                in_script = false;
+                let ch = html[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+
+            if let Some(q) = js_quote {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    out.push('\\');
+                    let next_ch = html[i + 1..].chars().next().unwrap();
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
+                if bytes[i] == q {
+                    js_quote = None;
+                }
+                let ch = html[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                if matches!(bytes[i], b'\'' | b'"' | b'`') {
+                    js_quote = Some(bytes[i]);
+                    out.push(bytes[i] as char);
+                    i += 1;
+                    continue;
+                }
+                if html[i..].starts_with("\\r\\n") {
+                    out.push('\n');
+                    i += 4;
+                    continue;
+                }
+                if html[i..].starts_with("\\n") {
+                    out.push('\n');
+                    i += 2;
+                    continue;
+                }
+                let ch = html[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    out
+}
+
+fn count_lines(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.split('\n').count()
+    }
+}
+
+/// Returns `true` when `patched_html` collapsed to strictly below 35% of `original_html`'s
+/// line count, indicating single-line or aggressive JSON minification.
+pub fn should_pretty_format_html(original_html: &str, patched_html: &str) -> bool {
+    let orig_lines = count_lines(original_html);
+    let patched_lines = count_lines(patched_html);
+    orig_lines > 0 && patched_lines.saturating_mul(100) < orig_lines.saturating_mul(35)
+}
+
+/// Restores multi-line layout on `patched_html` if the model emitted double-escaped literal `\n`
+/// sequences or minified the output below 35% of `original_html`'s line count.
+pub fn ensure_multiline_patched_html(clean_original_html: &str, patched_html: &str) -> String {
+    let unescaped = unescape_literal_newlines_if_collapsed(patched_html);
+    if should_pretty_format_html(clean_original_html, &unescaped) {
+        format_html_css_multiline(&unescaped)
+    } else {
+        unescaped
+    }
+}
+
+#[derive(Debug)]
+enum HtmlToken {
+    Doctype(String),
+    Comment(String),
+    RawBlock {
+        open_tag: String,
+        tag_name: String,
+        body: String,
+        close_tag: String,
+    },
+    OpenTag {
+        raw: String,
+        name: String,
+        self_closing: bool,
+    },
+    CloseTag {
+        raw: String,
+        name: String,
+    },
+    Text(String),
+}
+
+fn is_void_html_tag(tag_lower: &str) -> bool {
+    matches!(
+        tag_lower,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn is_raw_content_tag(tag_lower: &str) -> bool {
+    matches!(tag_lower, "style" | "script" | "pre" | "textarea")
+}
+
+fn find_tag_close(html: &str, start: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut i = start;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_tag_name(raw_tag: &str) -> String {
+    let inner = raw_tag
+        .trim_start_matches('<')
+        .trim_start_matches('/')
+        .trim_start();
+    inner
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':' || *c == '_')
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn tokenize_html(html: &str) -> Vec<HtmlToken> {
+    let mut tokens = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut i = 0_usize;
+
+    while i < html.len() {
+        if html.as_bytes()[i] == b'<' {
+            if html[i..].starts_with("<!--") {
+                let end = html[i + 4..]
+                    .find("-->")
+                    .map(|p| i + 4 + p + 3)
+                    .unwrap_or(html.len());
+                tokens.push(HtmlToken::Comment(html[i..end].to_string()));
+                i = end;
+                continue;
+            }
+
+            if lower[i..].starts_with("<!doctype") {
+                let end = find_tag_close(html, i).map(|p| p + 1).unwrap_or(html.len());
+                tokens.push(HtmlToken::Doctype(html[i..end].to_string()));
+                i = end;
+                continue;
+            }
+
+            if html[i..].starts_with("</") {
+                if let Some(close_idx) = find_tag_close(html, i) {
+                    let raw = html[i..=close_idx].to_string();
+                    let name = extract_tag_name(&raw);
+                    tokens.push(HtmlToken::CloseTag { raw, name });
+                    i = close_idx + 1;
+                    continue;
+                }
+            } else if let Some(close_idx) = find_tag_close(html, i) {
+                let raw = html[i..=close_idx].to_string();
+                let name = extract_tag_name(&raw);
+                if !name.is_empty() {
+                    let self_closing = raw.trim_end().ends_with("/>") || is_void_html_tag(&name);
+                    if !self_closing && is_raw_content_tag(&name) {
+                        let close_pat = format!("</{name}");
+                        let body_start = close_idx + 1;
+                        if let Some(rel_close) = lower[body_start..].find(&close_pat) {
+                            let close_tag_start = body_start + rel_close;
+                            let close_tag_end = find_tag_close(html, close_tag_start)
+                                .map(|p| p + 1)
+                                .unwrap_or(html.len());
+                            tokens.push(HtmlToken::RawBlock {
+                                open_tag: raw,
+                                tag_name: name,
+                                body: html[body_start..close_tag_start].to_string(),
+                                close_tag: html[close_tag_start..close_tag_end].to_string(),
+                            });
+                            i = close_tag_end;
+                            continue;
+                        }
+                    }
+
+                    tokens.push(HtmlToken::OpenTag {
+                        raw,
+                        name,
+                        self_closing,
+                    });
+                    i = close_idx + 1;
+                    continue;
+                }
+            }
+        }
+
+        // Plain text until the next '<'
+        let next_lt = html[i + 1..]
+            .find('<')
+            .map(|p| i + 1 + p)
+            .unwrap_or(html.len());
+        tokens.push(HtmlToken::Text(html[i..next_lt].to_string()));
+        i = next_lt;
+    }
+
+    tokens
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_ws = false;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+fn push_indent(out: &mut String, spaces: usize) {
+    for _ in 0..spaces {
+        out.push(' ');
+    }
+}
+
+/// Deterministically pretty-formats CSS blocks (`<style>...</style>`) into clean,
+/// 2-space indented multi-line rules while preserving strings, comments, `@media` nesting,
+/// and semicolons inside `url(...)` parentheses.
+fn format_css_block(css: &str, base_indent: usize) -> String {
+    let mut out = String::with_capacity(css.len() + 256);
+    let bytes = css.as_bytes();
+    let mut i = 0_usize;
+    let mut depth = 0_usize;
+    let mut paren_depth = 0_usize;
+    let mut quote: Option<u8> = None;
+    let mut buf = String::new();
+
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                buf.push('\\');
+                let next_ch = css[i + 1..].chars().next().unwrap();
+                buf.push(next_ch);
+                i += 1 + next_ch.len_utf8();
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+            let ch = css[i..].chars().next().unwrap();
+            buf.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
+        // Preserve CSS comments cleanly on their own indented line
+        if css[i..].starts_with("/*") {
+            let trimmed_buf = collapse_whitespace(&buf);
+            if !trimmed_buf.is_empty() {
+                push_indent(&mut out, base_indent + depth * 2);
+                out.push_str(&trimmed_buf);
+                out.push('\n');
+                buf.clear();
+            }
+            let end = css[i + 2..]
+                .find("*/")
+                .map(|p| i + 2 + p + 2)
+                .unwrap_or(css.len());
+            push_indent(&mut out, base_indent + depth * 2);
+            out.push_str(css[i..end].trim());
+            out.push('\n');
+            i = end;
+            continue;
+        }
+
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            buf.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'(' {
+            paren_depth += 1;
+            buf.push('(');
+            i += 1;
+            continue;
+        }
+        if b == b')' {
+            paren_depth = paren_depth.saturating_sub(1);
+            buf.push(')');
+            i += 1;
+            continue;
+        }
+
+        if paren_depth == 0 && b == b'{' {
+            let selector = collapse_whitespace(&buf);
+            buf.clear();
+            push_indent(&mut out, base_indent + depth * 2);
+            if !selector.is_empty() {
+                out.push_str(&selector);
+                out.push(' ');
+            }
+            out.push_str("{\n");
+            depth += 1;
+            i += 1;
+            continue;
+        }
+
+        if paren_depth == 0 && b == b';' {
+            let decl = collapse_whitespace(&buf);
+            buf.clear();
+            if !decl.is_empty() {
+                push_indent(&mut out, base_indent + depth * 2);
+                out.push_str(&decl);
+                out.push_str(";\n");
+            }
+            i += 1;
+            continue;
+        }
+
+        if paren_depth == 0 && b == b'}' {
+            let trailing = collapse_whitespace(&buf);
+            buf.clear();
+            if !trailing.is_empty() {
+                push_indent(&mut out, base_indent + depth * 2);
+                out.push_str(&trailing);
+                out.push('\n');
+            }
+            depth = depth.saturating_sub(1);
+            push_indent(&mut out, base_indent + depth * 2);
+            out.push_str("}\n");
+            i += 1;
+            continue;
+        }
+
+        let ch = css[i..].chars().next().unwrap();
+        buf.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let rem = collapse_whitespace(&buf);
+    if !rem.is_empty() {
+        push_indent(&mut out, base_indent + depth * 2);
+        out.push_str(&rem);
+        out.push('\n');
+    }
+
+    out.trim_end_matches('\n').to_string()
+}
+
+fn prev_non_ws_byte(bytes: &[u8], idx: usize) -> Option<u8> {
+    let mut j = idx;
+    while j > 0 {
+        j -= 1;
+        if !bytes[j].is_ascii_whitespace() {
+            return Some(bytes[j]);
+        }
+    }
+    None
+}
+
+fn can_start_js_regex(bytes: &[u8], slash_idx: usize) -> bool {
+    match prev_non_ws_byte(bytes, slash_idx) {
+        None => true,
+        Some(b) => matches!(
+            b,
+            b'=' | b'(' | b',' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';'
+        ),
+    }
+}
+
+/// Deterministically formats inline `<script>` blocks onto multiple lines without breaking
+/// JS string literals, template literals, comments, regexes, or `for (...)` headers.
+fn format_js_block(js: &str, base_indent: usize) -> String {
+    let trimmed = js.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    // If script is already nicely multi-line, preserve its structure with normalized indentation
+    if trimmed.lines().count() >= 3 {
+        let min_ws = trimmed
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0);
+        let mut out = String::with_capacity(trimmed.len() + 64);
+        for line in trimmed.lines() {
+            if line.trim().is_empty() {
+                out.push('\n');
+            } else {
+                let stripped = if line.len() >= min_ws {
+                    &line[min_ws..]
+                } else {
+                    line.trim_start()
+                };
+                push_indent(&mut out, base_indent);
+                out.push_str(stripped.trim_end());
+                out.push('\n');
+            }
+        }
+        return out.trim_end_matches('\n').to_string();
+    }
+
+    let bytes = trimmed.as_bytes();
+    let mut out = String::with_capacity(trimmed.len() + 128);
+    let mut i = 0_usize;
+    let mut brace_depth = 0_usize;
+    let mut paren_depth = 0_usize;
+    let mut line_start = true;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                out.push('\\');
+                let next_ch = trimmed[i + 1..].chars().next().unwrap();
+                out.push(next_ch);
+                i += 1 + next_ch.len_utf8();
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+            let ch = trimmed[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
+        // Skip leading whitespace at line starts
+        if line_start && bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+
+        // Single-line comment
+        if trimmed[i..].starts_with("//") {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+            }
+            let end = trimmed[i..]
+                .find('\n')
+                .map(|p| i + p)
+                .unwrap_or(trimmed.len());
+            out.push_str(trimmed[i..end].trim_end());
+            out.push('\n');
+            line_start = true;
+            i = if end < trimmed.len() { end + 1 } else { end };
+            continue;
+        }
+
+        // Block comment
+        if trimmed[i..].starts_with("/*") {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+                line_start = false;
+            }
+            let end = trimmed[i + 2..]
+                .find("*/")
+                .map(|p| i + 2 + p + 2)
+                .unwrap_or(trimmed.len());
+            out.push_str(&trimmed[i..end]);
+            i = end;
+            continue;
+        }
+
+        // Regex literal
+        if bytes[i] == b'/' && can_start_js_regex(bytes, i) {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+                line_start = false;
+            }
+            out.push('/');
+            i += 1;
+            let mut in_class = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b == b'\\' && i + 1 < bytes.len() {
+                    out.push('\\');
+                    let next_ch = trimmed[i + 1..].chars().next().unwrap();
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
+                if b == b'[' {
+                    in_class = true;
+                } else if b == b']' {
+                    in_class = false;
+                } else if b == b'/' && !in_class {
+                    out.push('/');
+                    i += 1;
+                    break;
+                }
+                let ch = trimmed[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        let b = bytes[i];
+        if matches!(b, b'\'' | b'"' | b'`') {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+                line_start = false;
+            }
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+
+        if b == b'(' {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+                line_start = false;
+            }
+            paren_depth += 1;
+            out.push('(');
+            i += 1;
+            continue;
+        }
+        if b == b')' {
+            paren_depth = paren_depth.saturating_sub(1);
+            out.push(')');
+            i += 1;
+            continue;
+        }
+
+        if paren_depth == 0 && b == b'{' {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+            }
+            out.push_str("{\n");
+            brace_depth += 1;
+            line_start = true;
+            i += 1;
+            continue;
+        }
+
+        if paren_depth == 0 && b == b'}' {
+            if !line_start {
+                while out.ends_with(' ') || out.ends_with('\t') {
+                    out.pop();
+                }
+                out.push('\n');
+            }
+            brace_depth = brace_depth.saturating_sub(1);
+            push_indent(&mut out, base_indent + brace_depth * 2);
+            out.push('}');
+            i += 1;
+            // Peek next non-whitespace char: keep `});`, `},`, `};` on the same line
+            let mut look = i;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < bytes.len() && matches!(bytes[look], b';' | b',' | b')') {
+                line_start = false;
+            } else {
+                out.push('\n');
+                line_start = true;
+            }
+            continue;
+        }
+
+        if paren_depth == 0 && b == b';' {
+            if line_start {
+                push_indent(&mut out, base_indent + brace_depth * 2);
+            }
+            out.push_str(";\n");
+            line_start = true;
+            i += 1;
+            continue;
+        }
+
+        if line_start {
+            push_indent(&mut out, base_indent + brace_depth * 2);
+            line_start = false;
+        }
+        let ch = trimmed[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out.trim_end_matches('\n').to_string()
+}
+
+/// Deterministic Rust HTML/CSS/JS multi-line pretty-formatter fallback.
+/// Produces clean 2-space indented HTML5 with `<style>` CSS rules and `<script>` blocks
+/// expanded onto readable lines so unified diffs remain surgical and multi-hunk.
+pub fn format_html_css_multiline(html: &str) -> String {
+    let normalized = html.replace("\r\n", "\n").replace('\r', "\n");
+    let tokens = tokenize_html(&normalized);
+    let mut lines: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut indent = 0_usize;
+    let mut idx = 0_usize;
+
+    while idx < tokens.len() {
+        match &tokens[idx] {
+            HtmlToken::Doctype(raw) => {
+                lines.push(raw.trim().to_string());
+                idx += 1;
+            }
+            HtmlToken::Comment(raw) => {
+                let mut line = String::new();
+                push_indent(&mut line, indent);
+                line.push_str(raw.trim());
+                lines.push(line);
+                idx += 1;
+            }
+            HtmlToken::RawBlock {
+                open_tag,
+                tag_name,
+                body,
+                close_tag,
+            } => {
+                if tag_name == "pre" || tag_name == "textarea" {
+                    let mut line = String::new();
+                    push_indent(&mut line, indent);
+                    line.push_str(open_tag.trim());
+                    line.push_str(body);
+                    line.push_str(close_tag.trim());
+                    lines.push(line);
+                } else {
+                    let mut open_line = String::new();
+                    push_indent(&mut open_line, indent);
+                    open_line.push_str(open_tag.trim());
+                    lines.push(open_line);
+
+                    let formatted_body = if tag_name == "style" {
+                        format_css_block(body, indent + 2)
+                    } else {
+                        format_js_block(body, indent + 2)
+                    };
+                    if !formatted_body.is_empty() {
+                        for b_line in formatted_body.split('\n') {
+                            lines.push(b_line.to_string());
+                        }
+                    }
+
+                    let mut close_line = String::new();
+                    push_indent(&mut close_line, indent);
+                    close_line.push_str(close_tag.trim());
+                    lines.push(close_line);
+                }
+                idx += 1;
+            }
+            HtmlToken::OpenTag {
+                raw,
+                name,
+                self_closing,
+            } => {
+                // Keep leaf elements (`<tag>text</tag>` or `<tag></tag>`) compact on one line
+                if !self_closing {
+                    if let Some(HtmlToken::CloseTag {
+                        raw: close_raw,
+                        name: close_name,
+                    }) = tokens.get(idx + 1)
+                    {
+                        if close_name == name {
+                            let mut line = String::new();
+                            push_indent(&mut line, indent);
+                            line.push_str(raw.trim());
+                            line.push_str(close_raw.trim());
+                            lines.push(line);
+                            idx += 2;
+                            continue;
+                        }
+                    }
+
+                    if let (
+                        Some(HtmlToken::Text(text)),
+                        Some(HtmlToken::CloseTag {
+                            raw: close_raw,
+                            name: close_name,
+                        }),
+                    ) = (tokens.get(idx + 1), tokens.get(idx + 2))
+                    {
+                        if close_name == name {
+                            let compact = collapse_whitespace(text);
+                            let mut line = String::new();
+                            push_indent(&mut line, indent);
+                            line.push_str(raw.trim());
+                            line.push_str(&compact);
+                            line.push_str(close_raw.trim());
+                            lines.push(line);
+                            idx += 3;
+                            continue;
+                        }
+                    }
+                }
+
+                let mut line = String::new();
+                push_indent(&mut line, indent);
+                line.push_str(raw.trim());
+                lines.push(line);
+
+                // Root <html> does not add extra indentation before <head> / <body>
+                if !self_closing && name != "html" {
+                    indent += 2;
+                }
+                idx += 1;
+            }
+            HtmlToken::CloseTag { raw, name } => {
+                if name != "html" {
+                    indent = indent.saturating_sub(2);
+                }
+                let mut line = String::new();
+                push_indent(&mut line, indent);
+                line.push_str(raw.trim());
+                lines.push(line);
+                idx += 1;
+            }
+            HtmlToken::Text(text) => {
+                let compact = collapse_whitespace(text);
+                if !compact.is_empty() {
+                    let mut line = String::new();
+                    push_indent(&mut line, indent);
+                    line.push_str(&compact);
+                    lines.push(line);
+                }
+                idx += 1;
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
 #[derive(Clone, Debug)]
 pub struct ParsedRemediationOutput {
     pub patched_html: String,
@@ -509,7 +1326,8 @@ pub fn parse_remediation_model_output(
         .map_err(|e| GeminiError::Decode(format!("Remediation JSON parse failed: {e}")))?;
 
     let unfenced_html = strip_markdown_code_fences(&parsed.patched_html);
-    let clean_html = strip_probe_artifacts(&unfenced_html);
+    let unescaped_html = unescape_literal_newlines_if_collapsed(&unfenced_html);
+    let clean_html = strip_probe_artifacts(&unescaped_html);
 
     if clean_html.is_empty() || !clean_html.contains('<') || !clean_html.contains('>') {
         return Err(GeminiError::Decode(
@@ -797,15 +1615,15 @@ pub async fn run_remediation(
         .ok_or(GeminiError::EmptyOutput("remediation json"))?;
 
     let parsed = parse_remediation_model_output(&raw_text)?;
-    let (unified_diff, diff_stats) =
-        compute_unified_diff(&clean_original_html, &parsed.patched_html);
+    let patched_html = ensure_multiline_patched_html(&clean_original_html, &parsed.patched_html);
+    let (unified_diff, diff_stats) = compute_unified_diff(&clean_original_html, &patched_html);
 
     Ok(RemediateResponse {
         model_used: selection.model_used,
         escalated: selection.escalated,
         escalation_reason: selection.escalation_reason,
         latency_ms,
-        patched_html: parsed.patched_html,
+        patched_html,
         change_summary: parsed.change_summary,
         fixes_applied: parsed.fixes_applied,
         unified_diff,
@@ -934,5 +1752,225 @@ mod tests {
             schema["properties"]["fixes_applied"]["items"]["type"],
             "string"
         );
+    }
+
+    #[test]
+    fn prompt_and_schema_explicitly_require_multiline_preservation() {
+        let schema = remediate_json_schema();
+        let desc = schema["properties"]["patched_html"]["description"]
+            .as_str()
+            .expect("patched_html description");
+        assert!(desc.contains("multi-line"));
+        assert!(desc.contains("\\n"));
+        assert!(desc.contains("indentation"));
+
+        let sys = remediation_system_instruction();
+        assert!(sys.contains("multi-line"));
+        assert!(sys.contains("indentation"));
+        assert!(sys.contains("NEVER minify"));
+    }
+
+    #[test]
+    fn unescapes_literal_newlines_when_no_raw_newlines_exist_preserving_js_strings() {
+        let double_escaped = "<!doctype html>\\n<html lang=\"en\">\\n<head>\\n  <title>Demo</title>\\n</head>\\n<body>\\n  <button type=\"button\">Submit</button>\\n  <script>\\n    const label = \"Line 1\\nLine 2\";\\n    console.log(label);\\n  </script>\\n</body>\\n</html>";
+        let restored = unescape_literal_newlines_if_collapsed(double_escaped);
+
+        assert!(restored.lines().count() >= 12);
+        assert!(restored.contains("<!doctype html>\n<html lang=\"en\">\n"));
+        // JS string literal escape must stay intact inside quotes!
+        assert!(restored.contains("const label = \"Line 1\\nLine 2\";"));
+
+        // Already multi-line HTML must not be altered
+        let already_multiline = "<!doctype html>\n<html>\n<body>\n  <script>const x = \"a\\nb\";</script>\n</body>\n</html>";
+        assert_eq!(
+            unescape_literal_newlines_if_collapsed(already_multiline),
+            already_multiline
+        );
+    }
+
+    #[test]
+    fn pretty_formatter_fallback_expands_collapsed_html_and_css_below_35_percent() {
+        let original = "\
+<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\" />
+  <title>Portal</title>
+  <style>
+    body {
+      margin: 0;
+      color: #0f172a;
+    }
+    .cta {
+      min-height: 32px;
+      background: #1d4ed8;
+    }
+    @media (max-width: 420px) {
+      .cta {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Housing Portal</h1>
+    <button type=\"button\" id=\"help\">?</button>
+  </header>
+  <main>
+    <p>Submit your request.</p>
+    <button type=\"button\" class=\"cta\">Apply</button>
+  </main>
+</body>
+</html>";
+
+        let minified = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" /><title>Portal</title><style>body{margin:0;color:#0f172a;background:url(data:image/svg+xml;utf8,<svg/>);}.cta{min-height:44px;background:#1d4ed8;}@media (max-width: 420px){.cta{width:100%;}}</style></head><body><header><h1>Housing Portal</h1><button type=\"button\" id=\"help\" aria-label=\"Open help\">?</button></header><main><p>Submit your request.</p><button type=\"button\" class=\"cta\">Apply</button></main></body></html>";
+
+        assert!(should_pretty_format_html(original, minified));
+        let formatted = ensure_multiline_patched_html(original, minified);
+        assert!(formatted.lines().count() >= 24);
+        assert!(formatted.contains("  <style>\n"));
+        assert!(formatted.contains("    .cta {\n"));
+        assert!(formatted.contains("      min-height:44px;\n"));
+        assert!(formatted.contains("    @media (max-width: 420px) {\n"));
+        // Semicolon inside url(data:...) must NOT split the CSS declaration
+        assert!(formatted.contains("background:url(data:image/svg+xml;utf8,<svg/>);"));
+        assert!(formatted.contains("    <button type=\"button\" id=\"help\" aria-label=\"Open help\">?</button>"));
+
+        // Non-collapsed patch (>= 35% line count) must be preserved verbatim
+        assert!(!should_pretty_format_html(original, &formatted));
+        assert_eq!(ensure_multiline_patched_html(original, &formatted), formatted);
+    }
+
+    #[test]
+    fn produces_multi_hunk_surgical_diff_for_multiline_double_escaped_and_minified_patches() {
+        let original = "\
+<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\" />
+  <title>Civic Portal</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: sans-serif;
+      background: #f4f6f9;
+      color: #0f172a;
+    }
+    .cta {
+      min-height: 32px;
+      padding: 8px 12px;
+      background: #1d4ed8;
+      color: #ffffff;
+    }
+    .muted {
+      color: #94a3b8;
+      font-size: 0.8rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Municipal Utility Support</h1>
+    <button type=\"button\" id=\"help-btn\">?</button>
+  </header>
+  <main>
+    <section class=\"intro\">
+      <p>Enter your account details below.</p>
+      <label for=\"acct\">Account Number</label>
+      <input type=\"text\" id=\"acct\" value=\"UTL-100\" />
+    </section>
+    <section class=\"terms\">
+      <p>Review your eligibility tier before applying.</p>
+      <p>Support is available for all qualifying households.</p>
+      <p>Processing takes up to five business days.</p>
+    </section>
+    <div class=\"footer-bar\">
+      <span class=\"muted\">Pending attestation</span>
+      <button type=\"button\" class=\"cta\" id=\"submit-btn\">Remit Adjudication</button>
+    </div>
+  </main>
+</body>
+</html>";
+
+        // Case 1: Model returns double-escaped literal `\\n` across two separated regions
+        let patched_multiline = original
+            .replace("min-height: 32px;", "min-height: 44px;")
+            .replace(
+                "<button type=\"button\" id=\"help-btn\">?</button>",
+                "<button type=\"button\" id=\"help-btn\" aria-label=\"Open help\">?</button>",
+            )
+            .replace("Remit Adjudication", "Submit Application");
+        let double_escaped = patched_multiline.replace('\n', "\\n");
+        let restored = ensure_multiline_patched_html(original, &double_escaped);
+        let (diff_escaped, stats_escaped) = compute_unified_diff(original, &restored);
+        assert!(diff_escaped.starts_with("--- a/target.html\n+++ b/target.html\n"));
+        assert!(
+            stats_escaped.hunks >= 3,
+            "expected >= 3 surgical hunks, got {}:\n{diff_escaped}",
+            stats_escaped.hunks
+        );
+        assert_eq!(stats_escaped.additions, 3);
+        assert_eq!(stats_escaped.deletions, 3);
+
+        // Case 2: Model minifies the entire patched document onto a single line (< 35% lines)
+        let minified_one_line: String = patched_multiline
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(count_lines(&minified_one_line), 1);
+        assert!(should_pretty_format_html(original, &minified_one_line));
+
+        let formatted_fallback = ensure_multiline_patched_html(original, &minified_one_line);
+        let (diff_minified, stats_minified) = compute_unified_diff(original, &formatted_fallback);
+        assert!(diff_minified.starts_with("--- a/target.html\n+++ b/target.html\n"));
+        assert!(
+            stats_minified.hunks >= 3,
+            "expected multi-hunk surgical diff after pretty-formatter fallback, got {}:\n{diff_minified}",
+            stats_minified.hunks
+        );
+        assert!(stats_minified.additions < 10);
+        assert!(stats_minified.deletions < 10);
+        assert!(diff_minified.contains("-      min-height: 32px;"));
+        assert!(diff_minified.contains("+      min-height: 44px;"));
+        assert!(diff_minified.contains("+    <button type=\"button\" id=\"help-btn\" aria-label=\"Open help\">?</button>"));
+        assert!(diff_minified.contains("+      <button type=\"button\" class=\"cta\" id=\"submit-btn\">Submit Application</button>"));
+    }
+
+    #[test]
+    fn pretty_formatter_fallback_produces_multi_hunk_diff_on_builtin_target() {
+        let targets = crate::targets::builtin_targets();
+        let civic = targets
+            .iter()
+            .find(|t| t.id == "civic-permit")
+            .expect("civic-permit builtin target");
+
+        let patched_multiline = civic
+            .html
+            .replace("max-width: 192px;", "min-height: 44px;")
+            .replace(
+                "id=\"open-help-modal\">",
+                "id=\"open-help-modal\" aria-label=\"Open help dialog\">",
+            )
+            .replace("Submit Provisional Relief Adjudication", "Submit Application");
+
+        // Simulate aggressive single-line JSON minification on real target HTML
+        let collapsed: String = patched_multiline
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        assert!(should_pretty_format_html(&civic.html, &collapsed));
+        let formatted = ensure_multiline_patched_html(&civic.html, &collapsed);
+        assert!(formatted.lines().count() > 100);
+        let (diff, stats) = compute_unified_diff(&civic.html, &formatted);
+        assert!(
+            stats.hunks >= 2,
+            "expected multi-hunk diff on real civic-permit target, got {} hunks",
+            stats.hunks
+        );
+        assert!(diff.contains("--- a/target.html\n+++ b/target.html\n"));
     }
 }
