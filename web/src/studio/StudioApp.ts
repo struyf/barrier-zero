@@ -17,10 +17,18 @@ import {
   validateCustomHtmlInput,
 } from '../api/targetsClient';
 import { TriageApiError, runRubricTriage } from '../api/triageClient';
+import {
+  DEFAULT_TTS_VOICE,
+  TtsApiError,
+  buildScreenReaderTranscript,
+  createInitialTtsSlotState,
+  requestScreenReaderTts,
+} from '../api/ttsClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
 import { renderPersonaPanelMarkup } from './PersonaPanel';
 import { renderTriagePanelMarkup } from './TriagePanel';
+import { renderTtsProofPanelMarkup } from './TtsProofPanel';
 import type {
   ActionExecutionResult,
   ActiveTargetContext,
@@ -36,6 +44,7 @@ import type {
   TargetAppSummary,
   TriageResponse,
   TriageSlotState,
+  TtsSlotState,
   ViewportMode,
 } from '../types/contracts';
 
@@ -113,6 +122,7 @@ export class StudioApp {
   private triageSlot: StageSlot = 'before';
   private decisionModelName = 'gemini-decision-2';
   private reasoningModelName = 'gemini-helium';
+  private ttsModelName = 'gemini-3.8-flash-tts';
   private triageState: Record<StageSlot, TriageSlotState> = {
     before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
     after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
@@ -123,6 +133,32 @@ export class StudioApp {
   private personaState: Record<StageSlot, PersonaSessionState> = {
     before: createInitialPersonaSession('maya', DEFAULT_PERSONA_MAX_STEPS),
     after: createInitialPersonaSession('maya', DEFAULT_PERSONA_MAX_STEPS),
+  };
+  private selectedTtsVoice = DEFAULT_TTS_VOICE;
+  private ttsComparing = false;
+  private ttsAbortController: AbortController | null = null;
+  private ttsState: Record<StageSlot, TtsSlotState> = {
+    before: createInitialTtsSlotState(DEFAULT_TTS_VOICE),
+    after: createInitialTtsSlotState(DEFAULT_TTS_VOICE),
+  };
+  private ttsPlayers: Record<StageSlot, HTMLAudioElement | null> = {
+    before: null,
+    after: null,
+  };
+  private stepAudioPlayer: HTMLAudioElement | null = null;
+  private stepAudioUrl: string | null = null;
+  private stepAudioStatus: {
+    activeKey: string | null;
+    loading: boolean;
+    playing: boolean;
+    cacheStatus: string | null;
+    error: string | null;
+  } = {
+    activeKey: null,
+    loading: false,
+    playing: false,
+    cacheStatus: null,
+    error: null,
   };
 
   private beforeBridge!: SandboxedStageBridge;
@@ -188,9 +224,11 @@ export class StudioApp {
 
     this.clearBanner();
     this.stopPersonaRun();
+    this.stopAllTts();
     this.selectedPersona = found.default_persona;
     this.resetTriageState();
     this.resetPersonaSessions();
+    this.resetTtsState();
     this.renderTargetDock();
     this.updateStageSubtitles(found.title, 'Awaiting remediation patch');
 
@@ -221,7 +259,9 @@ export class StudioApp {
     this.renderStageTelemetry('before', snap);
     this.markTriageStale('before');
     this.resetPersonaSlot('before');
+    this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
     return snap;
@@ -241,7 +281,9 @@ export class StudioApp {
     this.renderStageTelemetry('after', snap);
     this.markTriageStale('after');
     this.resetPersonaSlot('after');
+    this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
     return snap;
@@ -257,6 +299,10 @@ export class StudioApp {
 
   getPersonaSession(slot: StageSlot): PersonaSessionState {
     return this.personaState[slot];
+  }
+
+  getTtsState(slot: StageSlot): TtsSlotState {
+    return this.ttsState[slot];
   }
 
   setPersona(personaId: PersonaId): void {
@@ -469,7 +515,9 @@ export class StudioApp {
       this.renderStageTelemetry('after', afterSnap);
       this.markTriageStale('after');
     }
+    this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
     this.announce(`Viewport switched to ${mode}`);
@@ -484,7 +532,9 @@ export class StudioApp {
     const result = await bridge.executeAction(action, targetNodeId ?? null);
     this.renderStageTelemetry(slot, result.snapshot);
     this.markTriageStale(slot);
+    this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderTtsPanel();
     this.pushLog(
       slot,
       action,
@@ -506,6 +556,8 @@ export class StudioApp {
     ]);
     if (b) this.renderStageTelemetry('before', b);
     if (a) this.renderStageTelemetry('after', a);
+    this.syncTtsTranscripts();
+    this.renderTtsPanel();
     this.renderInspector();
     this.announce('Re-probed Before and After stages');
   }
@@ -550,6 +602,8 @@ export class StudioApp {
 
   destroy(): void {
     this.stopPersonaRun();
+    this.stopAllTts();
+    this.revokeTtsUrls();
     document.removeEventListener('keydown', this.handleGlobalKeydown);
     this.beforeBridge.destroy();
     this.afterBridge.destroy();
@@ -607,6 +661,8 @@ export class StudioApp {
             ${this.renderStageCard('before', 'Before · Target App')}
             ${this.renderStageCard('after', 'After · Remediated')}
           </section>
+
+          <div id="tts-slot" class="tts-slot"></div>
 
           <div id="persona-slot" class="persona-slot"></div>
 
@@ -699,7 +755,9 @@ export class StudioApp {
     this.beforeBridge = new SandboxedStageBridge('before', beforeIframe, {
       onSnapshot: (slot, snap) => {
         this.renderStageTelemetry(slot, snap);
+        this.syncTtsTranscripts();
         this.renderTriagePanel();
+        this.renderTtsPanel();
         this.renderPersonaPanel();
         this.renderInspector();
       },
@@ -709,7 +767,9 @@ export class StudioApp {
     this.afterBridge = new SandboxedStageBridge('after', afterIframe, {
       onSnapshot: (slot, snap) => {
         this.renderStageTelemetry(slot, snap);
+        this.syncTtsTranscripts();
         this.renderTriagePanel();
+        this.renderTtsPanel();
         this.renderPersonaPanel();
         this.renderInspector();
       },
@@ -717,7 +777,9 @@ export class StudioApp {
     });
 
     this.renderTargetDock();
+    this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderTtsPanel();
     this.renderPersonaPanel();
   }
 
@@ -873,6 +935,7 @@ export class StudioApp {
         html: res.sanitized_html,
       };
       this.resetTriageState();
+      this.resetTtsState();
       this.renderTargetDock();
       this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
       this.showBanner(
@@ -937,6 +1000,7 @@ export class StudioApp {
         html: rawHtml,
       };
       this.resetTriageState();
+      this.resetTtsState();
       this.renderTargetDock();
       this.updateStageSubtitles(title, 'Custom comparison or awaiting patch');
       this.closeCustomDrawer();
@@ -1152,10 +1216,12 @@ export class StudioApp {
       dot.className = data.gemini_key_configured ? 'health-dot ok' : 'health-dot warn';
       this.decisionModelName = data.models.decision || 'gemini-decision-2';
       this.reasoningModelName = data.models.reasoning || 'gemini-helium';
+      this.ttsModelName = data.models.tts || 'gemini-3.8-flash-tts';
       text.textContent = `${data.models.reasoning} · ${data.models.decision}`;
       const pill = this.mustQuery<HTMLElement>('#health-pill');
       pill.title = `v${data.version} | reasoning=${data.models.reasoning} | escalation=${data.models.escalation} | decision=${data.models.decision} | tts=${data.models.tts}`;
       this.renderTriagePanel();
+      this.renderTtsPanel();
       this.renderPersonaPanel();
     } catch {
       dot.className = 'health-dot warn';
@@ -1467,6 +1533,8 @@ export class StudioApp {
           );
           this.renderInspector();
         }
+        this.syncTtsTranscripts();
+        this.renderTtsPanel();
         this.renderPersonaPanel();
         if (latestEntry) {
           const list = this.root.querySelector<HTMLElement>('#persona-timeline-list');
@@ -1506,6 +1574,8 @@ export class StudioApp {
       after: this.personaState.after,
       canRunBefore: this.beforeBridge.snapshot !== null,
       canRunAfter: this.afterBridge.snapshot !== null,
+      activeTtsStepKey: this.stepAudioStatus.activeKey,
+      ttsStepLoading: this.stepAudioStatus.loading,
     });
 
     host.querySelectorAll<HTMLButtonElement>('[data-persona-slot]').forEach((btn) => {
@@ -1556,6 +1626,499 @@ export class StudioApp {
         const nodeId = btn.dataset.personaPingNode || null;
         const bridge = slot === 'before' ? this.beforeBridge : this.afterBridge;
         bridge.highlightNode(nodeId);
+      });
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-tts-step-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stepKey = btn.dataset.ttsStepKey;
+        const slot = (btn.dataset.ttsStepSlot as StageSlot | undefined) ?? this.personaSlot;
+        const text = btn.dataset.ttsStepText ?? '';
+        if (stepKey && text.trim()) {
+          void this.playStepTts(stepKey, slot, text);
+        }
+      });
+    });
+  }
+
+  private revokeTtsUrls(): void {
+    if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+    for (const slot of ['before', 'after'] as const) {
+      const url = this.ttsState[slot].audioUrl;
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
+    }
+    if (this.stepAudioUrl) {
+      URL.revokeObjectURL(this.stepAudioUrl);
+      this.stepAudioUrl = null;
+    }
+  }
+
+  private resetTtsState(): void {
+    this.stopAllTts();
+    this.revokeTtsUrls();
+    this.ttsState = {
+      before: createInitialTtsSlotState(this.selectedTtsVoice),
+      after: createInitialTtsSlotState(this.selectedTtsVoice),
+    };
+    this.syncTtsTranscripts();
+    this.renderTtsPanel();
+  }
+
+  private syncTtsTranscripts(): void {
+    for (const slot of ['before', 'after'] as const) {
+      const built = buildScreenReaderTranscript({
+        slot,
+        targetTitle: this.activeTarget.title,
+        userGoal: this.activeTarget.user_goal,
+        snapshot: this.getSnapshot(slot),
+        personaSession: this.personaState[slot],
+      });
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        transcript: built.transcript,
+        source: built.source,
+        sourceLabel: built.sourceLabel,
+        voice: this.selectedTtsVoice,
+      };
+    }
+  }
+
+  stopAllTts(): void {
+    this.ttsComparing = false;
+    if (this.ttsAbortController) {
+      this.ttsAbortController.abort();
+      this.ttsAbortController = null;
+    }
+
+    for (const slot of ['before', 'after'] as const) {
+      const player = this.ttsPlayers[slot];
+      if (player) {
+        player.pause();
+        player.currentTime = 0;
+        player.onended = null;
+        player.onerror = null;
+      }
+      if (this.ttsState[slot].status === 'playing' || this.ttsState[slot].status === 'loading') {
+        this.ttsState[slot] = {
+          ...this.ttsState[slot],
+          status: this.ttsState[slot].audioUrl ? 'ready' : 'idle',
+        };
+      }
+    }
+
+    if (this.stepAudioPlayer) {
+      this.stepAudioPlayer.pause();
+      this.stepAudioPlayer.currentTime = 0;
+      this.stepAudioPlayer.onended = null;
+      this.stepAudioPlayer.onerror = null;
+    }
+    if (this.stepAudioStatus.activeKey || this.stepAudioStatus.loading || this.stepAudioStatus.playing) {
+      this.stepAudioStatus = {
+        activeKey: null,
+        loading: false,
+        playing: false,
+        cacheStatus: null,
+        error: null,
+      };
+    }
+
+    this.renderTtsPanel();
+    this.renderPersonaPanel();
+  }
+
+  async playTtsSlot(slot: StageSlot, options: { keepCompare?: boolean } = {}): Promise<boolean> {
+    if (this.ttsState[slot].status === 'playing') {
+      this.stopAllTts();
+      this.announce(`Stopped ${slot} screen-reader audio.`);
+      return false;
+    }
+
+    const wasComparing = options.keepCompare === true;
+    this.stopAllTts();
+    if (wasComparing) {
+      this.ttsComparing = true;
+    }
+
+    this.syncTtsTranscripts();
+    const transcript = this.ttsState[slot].transcript.trim();
+    if (!transcript) {
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        status: 'error',
+        error: `No ${slot} screen-reader transcript is available yet.`,
+      };
+      this.renderTtsPanel();
+      return false;
+    }
+
+    const controller = new AbortController();
+    this.ttsAbortController = controller;
+
+    this.ttsState[slot] = {
+      ...this.ttsState[slot],
+      status: 'loading',
+      error: null,
+    };
+    this.renderTtsPanel();
+
+    try {
+      const result = await requestScreenReaderTts(
+        {
+          transcript,
+          voice: this.selectedTtsVoice,
+        },
+        fetch,
+        controller.signal
+      );
+
+      if (controller.signal.aborted) {
+        if (result.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(result.objectUrl);
+        }
+        return false;
+      }
+
+      const prevUrl = this.ttsState[slot].audioUrl;
+      if (prevUrl && prevUrl !== result.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(prevUrl);
+      }
+
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        status: 'ready',
+        audioUrl: result.objectUrl,
+        audioTranscript: result.transcript,
+        audioVoice: result.voice,
+        cacheStatus: result.cacheStatus,
+        latencyMs: result.latencyMs,
+        byteLength: result.byteLength,
+        chars: result.chars,
+        cacheKeyPrefix: result.cacheKeyPrefix,
+        error: null,
+      };
+
+      const snap = this.getSnapshot(slot);
+      this.pushLog(
+        slot,
+        'TTS',
+        `${this.ttsModelName} (${result.latencyMs}ms, X-TTS-Cache: ${result.cacheStatus}, voice=${result.voice}, ${(result.byteLength / 1024).toFixed(1)} KB WAV)`,
+        snap?.active_node_id ?? null,
+        snap?.active_node_id ?? null,
+        snap?.modal_trap_detected ?? false,
+        snap?.defects.length ?? 0
+      );
+      this.renderInspector();
+
+      if (!result.objectUrl) {
+        this.renderTtsPanel();
+        return true;
+      }
+
+      return await this.playAudioUrlForSlot(slot, result.objectUrl, controller.signal);
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return false;
+      }
+      const message =
+        err instanceof TtsApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Screen-reader TTS synthesis failed.';
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        status: 'error',
+        error: message,
+      };
+      this.renderTtsPanel();
+      this.announce(`Screen-reader audio failed for ${slot}: ${message}`);
+      return false;
+    } finally {
+      if (this.ttsAbortController === controller) {
+        this.ttsAbortController = null;
+      }
+    }
+  }
+
+  private playAudioUrlForSlot(
+    slot: StageSlot,
+    audioUrl: string,
+    signal: AbortSignal
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let player = this.ttsPlayers[slot];
+      if (!player) {
+        player = new Audio();
+        this.ttsPlayers[slot] = player;
+      }
+
+      player.pause();
+      player.src = audioUrl;
+      player.currentTime = 0;
+
+      const finish = (completed: boolean) => {
+        if (player) {
+          player.onended = null;
+          player.onerror = null;
+        }
+        if (this.ttsState[slot].status === 'playing') {
+          this.ttsState[slot] = {
+            ...this.ttsState[slot],
+            status: 'ready',
+          };
+          this.renderTtsPanel();
+        }
+        resolve(completed);
+      };
+
+      player.onended = () => finish(true);
+      player.onerror = () => {
+        this.ttsState[slot] = {
+          ...this.ttsState[slot],
+          status: 'error',
+          error: 'Browser failed to decode audio/wav playback. Use Download .wav to inspect.',
+        };
+        this.renderTtsPanel();
+        resolve(false);
+      };
+
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        status: 'playing',
+        error: null,
+      };
+      this.renderTtsPanel();
+      this.announce(
+        slot === 'before'
+          ? 'Playing broken screen-reader audio for Before stage.'
+          : 'Playing remediated screen-reader audio for After stage.'
+      );
+
+      const playPromise = player.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.catch(() => {
+          if (signal.aborted) {
+            resolve(false);
+            return;
+          }
+          this.ttsState[slot] = {
+            ...this.ttsState[slot],
+            status: 'ready',
+            error: 'Audio synthesized and ready — browser blocked autoplay; click play again or download WAV.',
+          };
+          this.renderTtsPanel();
+          resolve(false);
+        });
+      }
+    });
+  }
+
+  async compareTtsBeforeAfter(): Promise<void> {
+    if (this.ttsComparing) {
+      this.stopAllTts();
+      this.announce('Stopped Before to After audio comparison.');
+      return;
+    }
+
+    this.ttsComparing = true;
+    this.renderTtsPanel();
+
+    const beforeDone = await this.playTtsSlot('before', { keepCompare: true });
+    if (!beforeDone || !this.ttsComparing) {
+      this.ttsComparing = false;
+      this.renderTtsPanel();
+      return;
+    }
+
+    await this.playTtsSlot('after', { keepCompare: true });
+    this.ttsComparing = false;
+    this.renderTtsPanel();
+    this.announce('Completed Before to After screen-reader audio comparison.');
+  }
+
+  async playStepTts(stepKey: string, slot: StageSlot, text: string): Promise<void> {
+    if (this.stepAudioStatus.activeKey === stepKey && this.stepAudioStatus.playing) {
+      this.stopAllTts();
+      return;
+    }
+
+    this.stopAllTts();
+    const controller = new AbortController();
+    this.ttsAbortController = controller;
+
+    this.stepAudioStatus = {
+      activeKey: stepKey,
+      loading: true,
+      playing: false,
+      cacheStatus: null,
+      error: null,
+    };
+    this.renderPersonaPanel();
+    this.renderTtsPanel();
+
+    try {
+      const result = await requestScreenReaderTts(
+        {
+          transcript: text,
+          voice: this.selectedTtsVoice,
+        },
+        fetch,
+        controller.signal
+      );
+
+      if (controller.signal.aborted) {
+        if (result.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(result.objectUrl);
+        }
+        return;
+      }
+
+      if (this.stepAudioUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(this.stepAudioUrl);
+      }
+      this.stepAudioUrl = result.objectUrl;
+
+      this.pushLog(
+        slot,
+        'TTS',
+        `Step readout (${result.latencyMs}ms, X-TTS-Cache: ${result.cacheStatus}, voice=${result.voice})`,
+        null,
+        null,
+        false,
+        this.getSnapshot(slot)?.defects.length ?? 0
+      );
+      this.renderInspector();
+
+      if (!result.objectUrl) {
+        this.stepAudioStatus = {
+          activeKey: null,
+          loading: false,
+          playing: false,
+          cacheStatus: result.cacheStatus,
+          error: null,
+        };
+        this.renderPersonaPanel();
+        this.renderTtsPanel();
+        return;
+      }
+
+      if (!this.stepAudioPlayer) {
+        this.stepAudioPlayer = new Audio();
+      }
+      this.stepAudioPlayer.pause();
+      this.stepAudioPlayer.src = result.objectUrl;
+      this.stepAudioPlayer.currentTime = 0;
+
+      this.stepAudioStatus = {
+        activeKey: stepKey,
+        loading: false,
+        playing: true,
+        cacheStatus: result.cacheStatus,
+        error: null,
+      };
+      this.renderPersonaPanel();
+      this.renderTtsPanel();
+
+      this.stepAudioPlayer.onended = () => {
+        this.stepAudioStatus = {
+          activeKey: null,
+          loading: false,
+          playing: false,
+          cacheStatus: result.cacheStatus,
+          error: null,
+        };
+        this.renderPersonaPanel();
+        this.renderTtsPanel();
+      };
+      this.stepAudioPlayer.onerror = () => {
+        this.stepAudioStatus = {
+          activeKey: null,
+          loading: false,
+          playing: false,
+          cacheStatus: null,
+          error: 'Unable to play synthesized step WAV audio.',
+        };
+        this.renderPersonaPanel();
+        this.renderTtsPanel();
+      };
+
+      const p = this.stepAudioPlayer.play();
+      if (p && typeof p.then === 'function') {
+        p.catch(() => {
+          this.stepAudioStatus = {
+            activeKey: null,
+            loading: false,
+            playing: false,
+            cacheStatus: result.cacheStatus,
+            error: 'Browser blocked autoplay for step readout; click Hear Step again.',
+          };
+          this.renderPersonaPanel();
+          this.renderTtsPanel();
+        });
+      }
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return;
+      }
+      const message =
+        err instanceof TtsApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to synthesize step audio.';
+      this.stepAudioStatus = {
+        activeKey: null,
+        loading: false,
+        playing: false,
+        cacheStatus: null,
+        error: message,
+      };
+      this.renderPersonaPanel();
+      this.renderTtsPanel();
+    } finally {
+      if (this.ttsAbortController === controller) {
+        this.ttsAbortController = null;
+      }
+    }
+  }
+
+  private renderTtsPanel(): void {
+    const host = this.root.querySelector<HTMLElement>('#tts-slot');
+    if (!host) return;
+
+    host.innerHTML = renderTtsProofPanelMarkup({
+      ttsModel: this.ttsModelName,
+      selectedVoice: this.selectedTtsVoice,
+      comparing: this.ttsComparing,
+      before: this.ttsState.before,
+      after: this.ttsState.after,
+      stepAudioStatus: this.stepAudioStatus,
+    });
+
+    host.querySelector<HTMLSelectElement>('#tts-voice-select')?.addEventListener('change', (e) => {
+      const sel = e.currentTarget as HTMLSelectElement;
+      this.selectedTtsVoice = sel.value || DEFAULT_TTS_VOICE;
+      this.syncTtsTranscripts();
+      this.renderTtsPanel();
+      this.announce(`Screen-reader voice set to ${this.selectedTtsVoice}`);
+    });
+
+    host.querySelector<HTMLButtonElement>('#tts-compare-ab-btn')?.addEventListener('click', () => {
+      void this.compareTtsBeforeAfter();
+    });
+
+    host.querySelector<HTMLButtonElement>('#tts-stop-all-btn')?.addEventListener('click', () => {
+      this.stopAllTts();
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-tts-play]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.ttsPlay as StageSlot | undefined;
+        if (slot) {
+          void this.playTtsSlot(slot);
+        }
       });
     });
   }

@@ -7,3 +7,4 @@ pub mod probe;
 pub mod rate_limit;
 pub mod targets;
 pub mod triage;
+pub mod tts;

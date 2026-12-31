@@ -6,10 +6,13 @@ use crate::{
     rate_limit::IpRateLimiter,
     targets::{builtin_targets, TargetsResponse},
     triage::{run_triage, TriageRequest},
+    tts::{
+        normalize_tts_transcript, sanitize_tts_voice, synthesize_tts_cached, TtsCache, TtsRequest,
+    },
 };
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -31,6 +34,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub gemini: GeminiClient,
     pub limiter: Arc<IpRateLimiter>,
+    pub tts_cache: Arc<TtsCache>,
 }
 
 #[derive(Serialize)]
@@ -277,11 +281,74 @@ async fn persona_step_handler(
     }
 }
 
+async fn tts_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Json(payload): Json<TtsRequest>,
+) -> Response {
+    let client_ip = extract_client_ip(&headers, connect_info);
+    if !state.limiter.check_and_consume(client_ip, 1.0) {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Rate limit exceeded for this IP; please wait a moment and try again.",
+        );
+    }
+
+    let Some(transcript) = normalize_tts_transcript(&payload.transcript) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "empty_transcript",
+            "transcript must contain non-empty text to synthesize.",
+        );
+    };
+
+    let voice = sanitize_tts_voice(payload.voice.as_deref());
+
+    match synthesize_tts_cached(
+        &state.gemini,
+        &state.tts_cache,
+        &state.config.tts_model,
+        &transcript,
+        &voice,
+    )
+    .await
+    {
+        Ok(res) => {
+            let cache_status = if res.cache_hit { "HIT" } else { "MISS" };
+            let key_prefix = &res.cache_key_sha256[..16];
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            );
+            resp_headers.insert(
+                HeaderName::from_static("x-tts-cache"),
+                HeaderValue::from_static(cache_status),
+            );
+            if let Ok(val) = HeaderValue::from_str(&res.voice) {
+                resp_headers.insert(HeaderName::from_static("x-tts-voice"), val);
+            }
+            if let Ok(val) = HeaderValue::from_str(&res.transcript_chars.to_string()) {
+                resp_headers.insert(HeaderName::from_static("x-tts-chars"), val);
+            }
+            if let Ok(val) = HeaderValue::from_str(key_prefix) {
+                resp_headers.insert(HeaderName::from_static("x-tts-key"), val);
+            }
+            (StatusCode::OK, resp_headers, res.wav_bytes).into_response()
+        }
+        Err(err) => gemini_error_response(err),
+    }
+}
+
 pub fn build_api_router(state: AppState) -> Router {
     let mutation_routes = Router::new()
         .route("/api/fetch-target", post(fetch_target_handler))
         .route("/api/triage", post(triage_handler))
         .route("/api/persona/step", post(persona_step_handler))
+        .route("/api/tts", post(tts_handler))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES));
 
     Router::new()
@@ -319,10 +386,12 @@ mod tests {
         config.rate_limit_per_min = rate_limit_per_min;
         let gemini = GeminiClient::new(config.gemini_base_url.clone(), None).expect("client");
         let limiter = Arc::new(IpRateLimiter::new(rate_limit_per_min));
+        let tts_cache = Arc::new(crate::tts::TtsCache::default());
         AppState {
             config,
             gemini,
             limiter,
+            tts_cache,
         }
     }
 
@@ -517,6 +586,7 @@ mod tests {
             config,
             gemini,
             limiter: Arc::new(IpRateLimiter::new(30)),
+            tts_cache: Arc::new(crate::tts::TtsCache::default()),
         };
 
         let app = build_api_router(state);
@@ -743,6 +813,7 @@ mod tests {
             config,
             gemini,
             limiter: Arc::new(IpRateLimiter::new(30)),
+            tts_cache: Arc::new(crate::tts::TtsCache::default()),
         };
 
         let app = build_api_router(state);
@@ -909,5 +980,227 @@ mod tests {
             .unwrap();
         let resp2 = app.oneshot(missing_key).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn tts_endpoint_synthesizes_wav_omits_store_and_caches_by_sha256() {
+        use axum::{
+            extract::State as AxumState,
+            http::HeaderMap as AxumHeaders,
+            routing::post as axum_post,
+            Json as AxumJson, Router as AxumRouter,
+        };
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+        use serde_json::json;
+        use tokio::sync::Mutex;
+
+        type CapturedTts = Arc<Mutex<Vec<(String, Value)>>>;
+
+        let captured: CapturedTts = Arc::new(Mutex::new(Vec::new()));
+        let mock_state = captured.clone();
+
+        let mock_wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00";
+        let mock_wav_b64 = BASE64.encode(mock_wav);
+        let mock_wav_b64_handler = mock_wav_b64.clone();
+
+        let mock_app = AxumRouter::new()
+            .route(
+                "/v1beta/interactions",
+                axum_post(
+                    move |AxumState(log): AxumState<CapturedTts>,
+                          headers: AxumHeaders,
+                          AxumJson(body): AxumJson<Value>| {
+                        let b64 = mock_wav_b64_handler.clone();
+                        async move {
+                            let key = headers
+                                .get("x-goog-api-key")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            log.lock().await.push((key, body));
+                            AxumJson(json!({
+                                "id": "v1_tts_interaction_1",
+                                "status": "completed",
+                                "steps": [{
+                                    "type": "model_output",
+                                    "content": [{
+                                        "type": "audio",
+                                        "mime_type": "audio/wav",
+                                        "data": b64
+                                    }]
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .with_state(mock_state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let mut config = AppConfig::from_env();
+        config.gemini_base_url = format!("http://{addr}");
+        config.gemini_api_key = Some("mock-tts-key-do-not-use".to_string());
+        config.tts_model = "gemini-3.8-flash-tts".to_string();
+        config.rate_limit_per_min = 30;
+        let gemini = GeminiClient::new(
+            config.gemini_base_url.clone(),
+            config.gemini_api_key.clone(),
+        )
+        .expect("client");
+        let state = AppState {
+            config,
+            gemini,
+            limiter: Arc::new(IpRateLimiter::new(30)),
+            tts_cache: Arc::new(crate::tts::TtsCache::default()),
+        };
+
+        let app = build_api_router(state);
+
+        // Request 1 -> Cache MISS, calls upstream gemini-3.8-flash-tts
+        let req1 = Request::builder()
+            .method("POST")
+            .uri("/api/tts")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.88")
+            .body(Body::from(
+                r#"{"transcript":"Button, unlabeled. Dialog open. Escape key had no effect."}"#,
+            ))
+            .unwrap();
+        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        assert_eq!(
+            resp1.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("audio/wav")
+        );
+        assert_eq!(
+            resp1.headers().get("x-tts-cache").and_then(|v| v.to_str().ok()),
+            Some("MISS")
+        );
+        assert_eq!(
+            resp1.headers().get("x-tts-voice").and_then(|v| v.to_str().ok()),
+            Some("Kore")
+        );
+        let bytes1 = resp1.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes1.as_ref(), mock_wav);
+
+        // Request 2 with whitespace-equivalent transcript -> Cache HIT, zero extra upstream calls
+        let req2 = Request::builder()
+            .method("POST")
+            .uri("/api/tts")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.88")
+            .body(Body::from(
+                r#"{"transcript":"  Button,   unlabeled.\nDialog open. Escape key had no effect.  ","voice":"Kore"}"#,
+            ))
+            .unwrap();
+        let resp2 = app.clone().oneshot(req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(
+            resp2.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("audio/wav")
+        );
+        assert_eq!(
+            resp2.headers().get("x-tts-cache").and_then(|v| v.to_str().ok()),
+            Some("HIT")
+        );
+        let bytes2 = resp2.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes2.as_ref(), mock_wav);
+
+        // Request 3 with >600 chars transcript -> capped safely to <= 600 chars upstream
+        let long_transcript = "Unlabeled button trapped inside modal dialog. ".repeat(25);
+        let req3 = Request::builder()
+            .method("POST")
+            .uri("/api/tts")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.88")
+            .body(Body::from(
+                json!({"transcript": long_transcript, "voice": "Puck"}).to_string(),
+            ))
+            .unwrap();
+        let resp3 = app.oneshot(req3).await.unwrap();
+        assert_eq!(resp3.status(), StatusCode::OK);
+        assert_eq!(
+            resp3.headers().get("x-tts-cache").and_then(|v| v.to_str().ok()),
+            Some("MISS")
+        );
+        assert_eq!(
+            resp3.headers().get("x-tts-voice").and_then(|v| v.to_str().ok()),
+            Some("Puck")
+        );
+
+        let calls = captured.lock().await;
+        assert_eq!(calls.len(), 2, "second identical request should hit SHA-256 cache");
+
+        // Verify exact late-2026 TTS wire contract on first upstream call
+        assert_eq!(calls[0].0, "mock-tts-key-do-not-use");
+        assert_eq!(calls[0].1["model"], "gemini-3.8-flash-tts");
+        assert!(
+            calls[0].1.get("store").is_none(),
+            "TTS requests must omit `store`"
+        );
+        assert_eq!(calls[0].1["response_format"]["type"], "audio");
+        assert_eq!(
+            calls[0].1["generation_config"]["speech_config"][0]["voice"],
+            "Kore"
+        );
+        assert_eq!(calls[0].1["input"][0]["type"], "user_input");
+        assert_eq!(
+            calls[0].1["input"][0]["content"][0]["annotations"][0]["type"],
+            "speech_metadata"
+        );
+        assert_eq!(
+            calls[0].1["input"][0]["content"][0]["annotations"][0]["style"],
+            "clear neutral assistive screen reader"
+        );
+
+        // Verify transcript budget cap on call 2 (req3)
+        let sent_long = calls[1].1["input"][0]["content"][0]["text"]
+            .as_str()
+            .expect("text string");
+        assert!(sent_long.chars().count() <= crate::tts::MAX_TTS_TRANSCRIPT_CHARS);
+        assert_eq!(
+            calls[1].1["generation_config"]["speech_config"][0]["voice"],
+            "Puck"
+        );
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn tts_endpoint_validates_empty_transcript_and_missing_api_key() {
+        let app = build_api_router(test_state(10));
+
+        // Empty transcript -> 400 Bad Request
+        let empty_req = Request::builder()
+            .method("POST")
+            .uri("/api/tts")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.90")
+            .body(Body::from(r#"{"transcript":"   \n\t  "}"#))
+            .unwrap();
+        let resp1 = app.clone().oneshot(empty_req).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::BAD_REQUEST);
+        let body1: Value =
+            serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body1["code"], "empty_transcript");
+
+        // Valid transcript without GEMINI_API_KEY -> 503 Service Unavailable
+        let missing_key_req = Request::builder()
+            .method("POST")
+            .uri("/api/tts")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.90")
+            .body(Body::from(r#"{"transcript":"Button, Submit Application."}"#))
+            .unwrap();
+        let resp2 = app.oneshot(missing_key_req).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body2: Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body2["code"], "gemini_not_configured");
     }
 }

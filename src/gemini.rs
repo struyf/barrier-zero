@@ -141,6 +141,11 @@ impl InteractionResponse {
         let decoded = BASE64
             .decode(b64_data.trim())
             .map_err(|e| GeminiError::Decode(e.to_string()))?;
+        if decoded.len() < 12 || &decoded[0..4] != b"RIFF" || &decoded[8..12] != b"WAVE" {
+            return Err(GeminiError::Decode(
+                "Gemini TTS audio payload is not valid RIFF/WAVE data".to_string(),
+            ));
+        }
         Ok((decoded, mime))
     }
 }
@@ -259,7 +264,7 @@ impl GeminiClient {
             }]),
             system_instruction: None,
             previous_interaction_id: None,
-            store: Some(false),
+            store: None,
             response_mime_type: None,
             response_format: Some(json!({ "type": "audio" })),
             generation_config: Some(json!({

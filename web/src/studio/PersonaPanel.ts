@@ -17,6 +17,8 @@ export interface PersonaPanelRenderOptions {
   after: PersonaSessionState;
   canRunBefore: boolean;
   canRunAfter: boolean;
+  activeTtsStepKey?: string | null;
+  ttsStepLoading?: boolean;
 }
 
 function escapeHtml(raw: string): string {
@@ -59,7 +61,11 @@ function statusPillHtml(session: PersonaSessionState): string {
   }
 }
 
-function renderTimelineEntry(entry: PersonaTimelineEntry): string {
+function renderTimelineEntry(
+  entry: PersonaTimelineEntry,
+  activeTtsStepKey?: string | null,
+  ttsStepLoading?: boolean
+): string {
   const tone = actionTone(entry.action);
   const actionLabel =
     entry.action === 'CLICK_ID' && entry.target_node_id
@@ -71,6 +77,13 @@ function renderTimelineEntry(entry: PersonaTimelineEntry): string {
     entry.previous_node_id || entry.active_node_id
       ? `${entry.previous_node_id ?? 'none'} → ${entry.active_node_id ?? 'none'}`
       : null;
+  const stepKey = `${entry.slot}:${entry.step_index}:${entry.interaction_id}`;
+  const isThisStepActive = activeTtsStepKey === stepKey;
+  const hearLabel = isThisStepActive
+    ? ttsStepLoading
+      ? 'Synthesizing…'
+      : '■ Stop'
+    : '▶ Hear Step';
 
   return `
     <article class="timeline-step tone-${tone}" data-step-index="${entry.step_index}">
@@ -105,7 +118,17 @@ function renderTimelineEntry(entry: PersonaTimelineEntry): string {
         </div>
 
         <div class="sr-readout-box" data-sr-transcript="${escapeHtml(entry.spoken_screen_reader)}">
-          <div class="box-kicker">Screen-Reader Output</div>
+          <div class="sr-box-head">
+            <div class="box-kicker">Screen-Reader Output</div>
+            <button
+              type="button"
+              class="key-btn tts-step-btn ${isThisStepActive ? 'is-active' : ''}"
+              data-tts-step-key="${escapeHtml(stepKey)}"
+              data-tts-step-slot="${entry.slot}"
+              data-tts-step-text="${escapeHtml(entry.spoken_screen_reader)}"
+              ${isThisStepActive && ttsStepLoading ? 'disabled' : ''}
+            >${escapeHtml(hearLabel)}</button>
+          </div>
           <p class="box-copy mono">“${escapeHtml(entry.spoken_screen_reader)}”</p>
         </div>
       </div>
@@ -173,7 +196,11 @@ export function renderPersonaPanelMarkup(opts: PersonaPanelRenderOptions): strin
   const timelineHtml =
     session.steps.length > 0
       ? `<div class="persona-timeline-list" id="persona-timeline-list">
-          ${session.steps.map(renderTimelineEntry).join('')}
+          ${session.steps
+            .map((entry) =>
+              renderTimelineEntry(entry, opts.activeTtsStepKey, opts.ttsStepLoading)
+            )
+            .join('')}
         </div>`
       : `<div class="persona-empty-state">
           <strong>${escapeHtml(profile.name)}</strong> · ${escapeHtml(profile.summary)}

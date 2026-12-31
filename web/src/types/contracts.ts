@@ -153,7 +153,7 @@ export interface StudioActionLogEntry {
   id: string;
   timestamp: string;
   slot: StageSlot;
-  action: ProbeActionType | 'PROBE' | 'VIEWPORT' | 'TRIAGE' | 'PERSONA';
+  action: ProbeActionType | 'PROBE' | 'VIEWPORT' | 'TRIAGE' | 'PERSONA' | 'TTS';
   effect: string;
   previous_node_id: string | null;
   active_node_id: string | null;
@@ -276,6 +276,62 @@ export interface TriageSlotState {
   error: string | null;
   result: TriageResponse | null;
   evaluated_at: string | null;
+}
+
+export type TtsCacheStatus = 'HIT' | 'MISS' | 'UNKNOWN';
+
+export type TtsTranscriptSource =
+  | 'persona_timeline'
+  | 'dom_probe'
+  | 'remediation_preview';
+
+export interface TtsRequest {
+  transcript: string;
+  voice?: string;
+}
+
+export interface TtsSynthesisResult {
+  blob: Blob;
+  objectUrl: string | null;
+  cacheStatus: TtsCacheStatus;
+  voice: string;
+  chars: number;
+  latencyMs: number;
+  byteLength: number;
+  cacheKeyPrefix: string | null;
+  transcript: string;
+}
+
+export interface TtsBuiltTranscript {
+  transcript: string;
+  source: TtsTranscriptSource;
+  sourceLabel: string;
+  defectCount: number;
+}
+
+export type TtsPlaybackStatus =
+  | 'idle'
+  | 'loading'
+  | 'playing'
+  | 'paused'
+  | 'ready'
+  | 'error';
+
+export interface TtsSlotState {
+  status: TtsPlaybackStatus;
+  transcript: string;
+  source: TtsTranscriptSource;
+  sourceLabel: string;
+  voice: string;
+  audioUrl: string | null;
+  audioTranscript: string | null;
+  audioVoice: string | null;
+  cacheStatus: TtsCacheStatus | null;
+  latencyMs: number | null;
+  byteLength: number | null;
+  chars: number;
+  cacheKeyPrefix: string | null;
+  error: string | null;
 }
 
 export type HostToIframeMessage =

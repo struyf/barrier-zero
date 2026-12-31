@@ -3,6 +3,7 @@ use barrier_zero::{
     config::AppConfig,
     gemini::GeminiClient,
     rate_limit::IpRateLimiter,
+    tts::TtsCache,
 };
 use std::{net::SocketAddr, sync::Arc};
 use tracing::info;
@@ -23,12 +24,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.gemini_api_key.clone(),
     )?;
     let limiter = Arc::new(IpRateLimiter::new(config.rate_limit_per_min));
+    let tts_cache = Arc::new(TtsCache::default());
 
     let port = config.port;
     let state = AppState {
         config,
         gemini,
         limiter,
+        tts_cache,
     };
 
     let app = build_router(state);
