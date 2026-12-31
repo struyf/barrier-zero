@@ -373,9 +373,13 @@
     }
 
     function isClickableNonSemantic(el) {
+      if (!el || el.nodeType !== 1 || el.getAttribute('aria-hidden') === 'true') return false;
       const tag = el.tagName.toLowerCase();
       if (isNativelyFocusable(el)) return false;
       if (tag === 'body' || tag === 'html' || tag === 'main' || tag === 'form' || tag === 'label') {
+        return false;
+      }
+      if (el.closest && el.closest('a[href], button, label, select, summary, [role="switch"]')) {
         return false;
       }
       const hasHandler =
@@ -392,9 +396,6 @@
         const parent = el.parentElement;
         const parentSt = parent ? safeComputedStyle(parent) : null;
         if (!parentSt || parentSt.cursor !== 'pointer') {
-          if (el.closest && el.closest('a[href], button, label, select, summary')) {
-            return false;
-          }
           return true;
         }
       }
@@ -402,13 +403,51 @@
     }
 
     function isVisualSwitchMissingAria(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.getAttribute('aria-hidden') === 'true') return false;
       const role = computeRole(el);
+      const tag = el.tagName.toLowerCase();
       const cls = String(el.className || '').toLowerCase();
       const looksLikeSwitch =
         el.hasAttribute('data-switch') ||
         el.hasAttribute('data-toggle-switch') ||
         /\b(toggle-switch|custom-switch|switch-track|switch-control)\b/.test(cls);
       if (!looksLikeSwitch) return false;
+
+      // Native checkbox inputs (with or without role="switch") carry native checked state
+      if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'checkbox') {
+        return false;
+      }
+      // Decorative track inside an already-accessible switch/checkbox control
+      if (
+        el.parentElement &&
+        el.parentElement.closest &&
+        el.parentElement.closest(
+          '[role="switch"][aria-checked], [role="checkbox"][aria-checked], input[type="checkbox"]'
+        )
+      ) {
+        return false;
+      }
+      // Wrapper (e.g. <label class="custom-switch">) containing an accessible switch/checkbox
+      if (
+        el.querySelector &&
+        el.querySelector(
+          '[role="switch"][aria-checked], [role="checkbox"][aria-checked], input[type="checkbox"]'
+        )
+      ) {
+        return false;
+      }
+      // Decorative sibling track inside a <label> that wraps an accessible switch/checkbox
+      const enclosingLabel = el.closest ? el.closest('label') : null;
+      if (
+        enclosingLabel &&
+        enclosingLabel.querySelector(
+          '[role="switch"][aria-checked], [role="checkbox"][aria-checked], input[type="checkbox"]'
+        )
+      ) {
+        return false;
+      }
+
       const hasRoleSwitch = role === 'switch' || role === 'checkbox';
       const hasAriaChecked = el.hasAttribute('aria-checked');
       return !hasRoleSwitch || !hasAriaChecked;
@@ -824,7 +863,8 @@
       if (!doc.body) return '';
       const chunks = [];
       const seen = new Set();
-      const selectors = 'h1, h2, h3, p, label, button, a, [role="dialog"], [role="alert"], .badge, .pill';
+      const selectors =
+        'h1, h2, h3, p, label, button, a, [role="dialog"], [role="alert"], [role="status"], [aria-live], .badge, .pill';
       const els = doc.body.querySelectorAll(selectors);
       for (let i = 0; i < els.length; i += 1) {
         const el = els[i];

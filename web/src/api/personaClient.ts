@@ -354,6 +354,9 @@ export async function executeSinglePersonaTurn(
         lowerCopy.includes('pass issued') ||
         lowerCopy.includes('qr ticket ready') ||
         lowerCopy.includes('swap request submitted') ||
+        lowerCopy.includes('swap request queued') ||
+        lowerCopy.includes('queued for shift') ||
+        lowerCopy.includes('shift #sr-') ||
         lowerCopy.includes('request confirmed') ||
         lowerCopy.includes('reference #');
       if (

@@ -448,4 +448,86 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(escRes.snapshot.defects.some((d) => d.kind === 'focus_trap')).toBe(false);
     expect(escRes.effect.toLowerCase()).toContain('successfully dismissed');
   });
+
+  it('yields 0 defects on remediated Shift Roster switch buttons with inner visual tracks and captures role="status" feedback', () => {
+    const html = `<!doctype html><html><body style="background:#f8fafc;color:#0f172a;">
+      <main>
+        <h1>Shift Swap &amp; Coverage Board</h1>
+        <button
+          type="button"
+          id="toggle-weekend-swap"
+          role="switch"
+          aria-checked="false"
+          aria-label="Weekend swap availability"
+          class="switch-btn"
+          style="background:#ffffff;color:#0f172a;"
+        >
+          <span class="switch-track" aria-hidden="true"></span>
+        </button>
+        <button
+          type="button"
+          id="toggle-sms-alerts"
+          role="switch"
+          aria-checked="true"
+          aria-label="Instant shift-fill notifications"
+          class="custom-switch"
+          style="background:#ffffff;color:#0f172a;"
+        >
+          <span class="switch-track"></span>
+        </button>
+        <span id="roster-feedback" role="status" aria-live="polite" style="color:#1e3a8a;background:#f8fafc;">Weekend swap is currently off</span>
+        <button type="button" id="request-swap-btn" style="background:#1d4ed8;color:#ffffff;">Request Urgent Shift Swap</button>
+      </main>
+      <script>
+        var weekendBtn = document.getElementById('toggle-weekend-swap');
+        var feedback = document.getElementById('roster-feedback');
+        weekendBtn.addEventListener('click', function () {
+          var next = weekendBtn.getAttribute('aria-checked') !== 'true';
+          weekendBtn.setAttribute('aria-checked', String(next));
+          feedback.textContent = 'Weekend swap availability: ' + (next ? 'enabled' : 'disabled');
+        });
+        document.getElementById('request-swap-btn').addEventListener('click', function () {
+          var on = weekendBtn.getAttribute('aria-checked') === 'true';
+          feedback.textContent = on
+            ? 'Swap request queued for Shift #SR-418 (Sat 14:00–22:00)'
+            : 'Enable weekend swap availability first.';
+        });
+      </script>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 640, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 540, configurable: true });
+
+    const weekendBtn = doc.getElementById('toggle-weekend-swap')!;
+    const smsBtn = doc.getElementById('toggle-sms-alerts')!;
+    const tracks = doc.querySelectorAll('.switch-track');
+    const submitBtn = doc.getElementById('request-swap-btn')!;
+
+    // Switch buttons are >=44x44px hit areas; inner decorative tracks are 38x22px
+    mockRect(weekendBtn, { left: 480, top: 80, width: 48, height: 44 });
+    mockRect(tracks[0], { left: 485, top: 91, width: 38, height: 22 });
+    mockRect(smsBtn, { left: 480, top: 136, width: 48, height: 44 });
+    mockRect(tracks[1], { left: 485, top: 147, width: 38, height: 22 });
+    mockRect(submitBtn, { left: 320, top: 220, width: 220, height: 46 });
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'i18n_expand_35' });
+    const initial = probe.runProbe();
+
+    expect(initial.defects).toHaveLength(0);
+
+    // Toggle weekend switch via SPACE and submit swap request
+    (weekendBtn as HTMLButtonElement).focus();
+    const toggled = probe.executeAction('SPACE');
+    expect(toggled.ok).toBe(true);
+    expect(weekendBtn.getAttribute('aria-checked')).toBe('true');
+
+    const submitId = submitBtn.getAttribute('data-bz-id')!;
+    const submitted = probe.executeAction('CLICK_ID', submitId);
+    expect(submitted.ok).toBe(true);
+    expect(submitted.snapshot.defects).toHaveLength(0);
+    expect(submitted.snapshot.visible_copy_sample).toContain('Swap request queued for Shift #SR-418');
+  });
 });

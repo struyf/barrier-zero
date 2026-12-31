@@ -395,6 +395,9 @@ fn has_completion_feedback(visible_copy: &str) -> bool {
         "qr ticket ready",
         "ticket issued",
         "swap request submitted",
+        "swap request queued",
+        "queued for shift",
+        "shift #sr-",
         "request submitted",
         "request confirmed",
         "reference #",
@@ -728,6 +731,21 @@ mod tests {
         let done = reconcile_clean_after_step(&req_submitted, false_blocked.clone());
         assert_eq!(done.action, PersonaAction::GoalReached);
         assert!(done.barrier_summary.is_none());
+
+        // Shift Roster swap-queued confirmation -> GOAL_REACHED
+        let mut shift_probe = clean_after_probe.clone();
+        shift_probe.visible_copy_sample =
+            "Swap request queued for Shift #SR-418 (Sat 14:00–22:00)".to_string();
+        let req_shift = PersonaStepRequest {
+            persona_id: PersonaId::Amina,
+            target_title: "Workplace Shift & Leave Swap Portal (After Remediation)".to_string(),
+            probe: shift_probe,
+            step_index: 3,
+            ..req_mid.clone()
+        };
+        let shift_done = reconcile_clean_after_step(&req_shift, false_blocked.clone());
+        assert_eq!(shift_done.action, PersonaAction::GoalReached);
+        assert!(shift_done.barrier_summary.is_none());
 
         // Broken Before stage with defects -> preserves BLOCKED untouched
         let broken_req = sample_request(Some("turn_1"));

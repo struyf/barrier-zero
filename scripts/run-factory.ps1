@@ -129,7 +129,7 @@ function Invoke-VerificationGate {
     foreach ($rel in @($lsRes.Lines)) {
         if ([string]::IsNullOrWhiteSpace($rel)) { continue }
         if ($rel -eq '.env' -or (($rel -like '.env.*') -and ($rel -ne '.env.example'))) {
-            $failures.Add("SECURITY: '$rel' mag niet door Git gevolgd worden!")
+            $failures.Add("SECURITY: '$rel' must not be tracked by Git!")
             continue
         }
         $full = Join-Path $ProjDir $rel
@@ -138,7 +138,7 @@ function Invoke-VerificationGate {
         if ($item.Length -gt 2097152) { continue }
         $txt = [IO.File]::ReadAllText($full, [Text.Encoding]::UTF8)
         if ($txt -match 'AIza[0-9A-Za-z\-_]{30,}') {
-            $failures.Add("SECURITY: Mogelijke Google API key gedetecteerd in $rel")
+            $failures.Add("SECURITY: Potential Google API key detected in $rel")
         }
     }
 
@@ -196,11 +196,11 @@ while ($completed -lt $MaxTasks) {
         }
     }
     if ($taskIdx -eq -1) {
-        Write-Host '[FACTORY] Alle taken in TASKS.md zijn voltooid!' -ForegroundColor Green
+        Write-Host '[FACTORY] All tasks in TASKS.md are completed!' -ForegroundColor Green
         break
     }
 
-    Write-Host "`n[FACTORY] Start taak: $taskTxt" -ForegroundColor Cyan
+    Write-Host "`n[FACTORY] Starting task: $taskTxt" -ForegroundColor Cyan
     $gateErrors = ''
     $passed     = $false
 
@@ -224,7 +224,7 @@ while ($completed -lt $MaxTasks) {
         }
         $agyArgs += @('-p', $prompt)
 
-        Write-Host "[FACTORY] agy poging $attempt/3 (model=$Model, stream-json)..." -ForegroundColor Yellow
+        Write-Host "[FACTORY] agy attempt $attempt/3 (model=$Model, stream-json)..." -ForegroundColor Yellow
         Push-Location -LiteralPath $ProjDir
         try {
             $agyExit = Invoke-AgyStream -Arguments $agyArgs
@@ -232,21 +232,21 @@ while ($completed -lt $MaxTasks) {
             Pop-Location
         }
         if ($agyExit -ne 0) {
-            Write-Warning "[FACTORY] agy gaf exit-code $agyExit op poging $attempt/3."
+            Write-Warning "[FACTORY] agy returned exit code $agyExit on attempt $attempt/3."
         }
 
-        Write-Host '[GATE] Verificatie draaien (secret-scan + cargo clippy + cargo test + web build)...' -ForegroundColor Cyan
+        Write-Host '[GATE] Running verification checks (secret-scan + cargo clippy + cargo test + web build)...' -ForegroundColor Cyan
         $errs = @(Invoke-VerificationGate)
         if ($errs.Count -eq 0) {
             $passed = $true
             break
         }
         $gateErrors = ($errs -join "`n`n")
-        Write-Warning "[GATE] Poging $attempt/3 faalde op verificatie:`n$gateErrors"
+        Write-Warning "[GATE] Attempt $attempt/3 failed verification:`n$gateErrors"
     }
 
     if (-not $passed) {
-        throw "[FACTORY] Taak niet door verificatie-gate gekomen na 3 pogingen: $taskTxt"
+        throw "[FACTORY] Task failed to pass the verification gate after 3 attempts: $taskTxt"
     }
 
     $freshLines = @([IO.File]::ReadAllLines($TasksFile, [Text.Encoding]::UTF8))
@@ -258,13 +258,13 @@ while ($completed -lt $MaxTasks) {
 
     & git -C $ProjDir add -A
     & git -C $ProjDir commit -m "feat: $shortTitle"
-    if ($LASTEXITCODE -ne 0) { throw 'git commit gefaald' }
+    if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
 
     if (-not $NoPush) {
         & git -C $ProjDir push
-        if ($LASTEXITCODE -ne 0) { throw 'git push gefaald' }
+        if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
     }
 
     $completed++
-    Write-Host "[OK] Voltooid & gepusht ($completed/$MaxTasks): $shortTitle" -ForegroundColor Green
+    Write-Host "[OK] Completed & pushed ($completed/$MaxTasks): $shortTitle" -ForegroundColor Green
 }

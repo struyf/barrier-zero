@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $ProjDir = Split-Path -Parent $PSScriptRoot
 $EnvFile = Join-Path $ProjDir '.env'
 if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
-    throw "Lokaal .env bestand niet gevonden op $EnvFile"
+    throw "Local .env file not found at $EnvFile"
 }
 
 $apiKey = ''
@@ -22,27 +22,27 @@ foreach ($ln in @([IO.File]::ReadAllLines($EnvFile, [Text.Encoding]::UTF8))) {
     }
 }
 if ([string]::IsNullOrWhiteSpace($apiKey)) {
-    throw "GEMINI_API_KEY is leeg in $EnvFile"
+    throw "GEMINI_API_KEY is empty in $EnvFile"
 }
 
 $imageUri = "${Region}-docker.pkg.dev/${ProjectId}/${RepoName}/${ServiceName}:latest"
 
-Write-Host "[DEPLOY] Docker credential helper configureren voor ${Region}-docker.pkg.dev..." -ForegroundColor Cyan
+Write-Host "[DEPLOY] Configuring Docker credential helper for ${Region}-docker.pkg.dev..." -ForegroundColor Cyan
 & gcloud auth configure-docker "${Region}-docker.pkg.dev" --quiet | Out-Host
 
-Write-Host "[DEPLOY] Multi-stage FROM scratch container lokaal bouwen ($imageUri)..." -ForegroundColor Cyan
+Write-Host "[DEPLOY] Building multi-stage FROM scratch container locally ($imageUri)..." -ForegroundColor Cyan
 Push-Location -LiteralPath $ProjDir
 try {
     & docker build -t $imageUri . | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "docker build gefaald ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw "docker build failed ($LASTEXITCODE)" }
 
     & docker push $imageUri | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "docker push gefaald ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw "docker push failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location
 }
 
-Write-Host "[DEPLOY] Uitrollen naar Google Cloud Run ($ServiceName in $Region)..." -ForegroundColor Cyan
+Write-Host "[DEPLOY] Deploying to Google Cloud Run ($ServiceName in $Region)..." -ForegroundColor Cyan
 $envVars = "GEMINI_API_KEY=${apiKey},GEMINI_REASONING_MODEL=gemini-helium,GEMINI_ESCALATION_MODEL=gemini-4-neon,GEMINI_DECISION_MODEL=gemini-decision-2,GEMINI_TTS_MODEL=gemini-3.8-flash-tts,RATE_LIMIT_PER_MIN=90"
 $deployArgs = @(
     'run', 'deploy', $ServiceName,
@@ -62,7 +62,7 @@ $deployArgs = @(
     "--set-env-vars=$envVars"
 )
 & gcloud @deployArgs | Out-Host
-if ($LASTEXITCODE -ne 0) { throw "gcloud run deploy gefaald ($LASTEXITCODE)" }
+if ($LASTEXITCODE -ne 0) { throw "gcloud run deploy failed ($LASTEXITCODE)" }
 
 $liveUrl = ((& gcloud run services describe $ServiceName --project=$ProjectId --region=$Region --format="value(status.url)") -join '').Trim()
 Write-Host "[OK] Live Cloud Run URL: $liveUrl" -ForegroundColor Green

@@ -279,6 +279,10 @@ export class StudioApp {
     const found = this.targets.find((t) => t.id === targetId);
     if (!found) return;
 
+    this.clearBanner();
+    this.cancelActiveRuns();
+    const switchToken = this.runToken;
+
     this.activeTarget = {
       id: found.id,
       source: 'showcase',
@@ -291,11 +295,16 @@ export class StudioApp {
       html: found.html,
     };
 
-    this.clearBanner();
-    this.cancelActiveRuns();
+    const recommendedViewport = PERSONA_PROFILES[found.default_persona].recommendedViewport;
     this.globalNotice = null;
     this.quickDemoState = createInitialQuickDemoState();
     this.selectedPersona = found.default_persona;
+    this.afterIsPlaceholder = true;
+    this.triageSlot = 'before';
+    this.personaSlot = 'before';
+    this.setInspectorSlot('before');
+    this.applyViewportModeUi(recommendedViewport);
+    this.setDrawerTab('agent');
     this.resetRemediationState();
     this.resetTriageState();
     this.resetPersonaSessions();
@@ -306,13 +315,19 @@ export class StudioApp {
     this.renderAfterPreviewCard();
     this.renderViewportThoughtPills();
     this.updateStageSubtitles(found.title, 'Waiting for patch');
+    this.renderAfterPlaceholderTelemetry();
+
+    // Wait one animation frame so viewport container dimensions settle before mounting & probing
+    await this.waitAnimationFrame();
+    if (switchToken !== this.runToken) return;
 
     const awaitingHtml = buildAwaitingRemediationHtml(found.title, found.user_goal);
     await Promise.allSettled([
       this.loadBeforeHtml(found.html),
       this.loadAfterHtml(awaitingHtml, { isPlaceholder: true }),
     ]);
-    this.announce(`Loaded showcase target: ${found.title}`);
+    if (switchToken !== this.runToken) return;
+    this.announce(`Loaded showcase target: ${found.title} (${recommendedViewport})`);
   }
 
   hasMountedAfterPatch(): boolean {
@@ -1118,7 +1133,11 @@ export class StudioApp {
     await Promise.all([this.runTriage('before'), this.runTriage('after')]);
   }
 
-  async setViewportMode(mode: ViewportMode): Promise<void> {
+  getViewportMode(): ViewportMode {
+    return this.viewportMode;
+  }
+
+  private applyViewportModeUi(mode: ViewportMode): void {
     this.viewportMode = mode;
     this.beforeFrame.dataset.mode = mode;
     this.afterFrame.dataset.mode = mode;
@@ -1126,9 +1145,38 @@ export class StudioApp {
     this.root.querySelectorAll<HTMLButtonElement>('[data-vp-mode]').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.vpMode === mode));
     });
+  }
+
+  private setInspectorSlot(slot: StageSlot): void {
+    this.inspectorSlot = slot;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-inspector-slot]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.inspectorSlot === slot));
+    });
+  }
+
+  private renderAfterPlaceholderTelemetry(): void {
+    const metaEl = this.root.querySelector<HTMLElement>('#meta-after');
+    if (metaEl) {
+      metaEl.innerHTML = `<span class="metric-pill warn" data-after-placeholder-badge="true">Waiting for patch</span>`;
+    }
+    const select = this.root.querySelector<HTMLSelectElement>('#node-select-after');
+    if (select) {
+      select.innerHTML = `<option value="">Waiting for patch…</option>`;
+    }
+  }
+
+  private waitAnimationFrame(): Promise<void> {
+    if (typeof requestAnimationFrame !== 'function') {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  async setViewportMode(mode: ViewportMode): Promise<void> {
+    this.applyViewportModeUi(mode);
 
     // Wait one animation frame so iframe container dimensions settle before probing
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await this.waitAnimationFrame();
 
     const [beforeSnap, afterSnap] = await Promise.all([
       this.beforeBridge.setViewportMode(mode).catch(() => null),
@@ -1705,19 +1753,31 @@ export class StudioApp {
       this.cancelActiveRuns();
       this.globalNotice = null;
       this.quickDemoState = createInitialQuickDemoState();
+      this.selectedPersona = 'maya';
+      this.afterIsPlaceholder = true;
+      this.triageSlot = 'before';
+      this.personaSlot = 'before';
+      this.setInspectorSlot('before');
+      this.applyViewportModeUi(PERSONA_PROFILES.maya.recommendedViewport);
+      this.setDrawerTab('agent');
       this.resetRemediationState();
       this.resetTriageState();
       this.resetPersonaSessions();
       this.resetTtsState();
       this.renderQuickDemoPanel();
       this.renderTargetDock();
+      this.syncClarityPersonaPills();
+      this.renderAfterPreviewCard();
+      this.renderViewportThoughtPills();
       this.updateStageSubtitles(res.title, 'Waiting for patch');
+      this.renderAfterPlaceholderTelemetry();
       this.closeCustomDrawer();
       this.showBanner(
         'success',
         `Loaded "${res.title}" (${formatKb(res.byte_len)}) with SSRF & script sanitization active.`
       );
 
+      await this.waitAnimationFrame();
       await Promise.allSettled([
         this.loadBeforeHtml(res.sanitized_html),
         this.loadAfterHtml(buildAwaitingRemediationHtml(res.title, goal), {
@@ -1779,13 +1839,21 @@ export class StudioApp {
       this.cancelActiveRuns();
       this.globalNotice = null;
       this.quickDemoState = createInitialQuickDemoState();
+      this.afterIsPlaceholder = true;
+      this.triageSlot = 'before';
+      this.personaSlot = 'before';
+      this.setInspectorSlot('before');
+      this.setDrawerTab('agent');
       this.resetRemediationState();
       this.resetTriageState();
       this.resetPersonaSessions();
       this.resetTtsState();
       this.renderQuickDemoPanel();
       this.renderTargetDock();
+      this.renderAfterPreviewCard();
+      this.renderViewportThoughtPills();
       this.updateStageSubtitles(title, 'Waiting for patch');
+      this.renderAfterPlaceholderTelemetry();
       this.closeCustomDrawer();
       this.showBanner('success', `Mounted custom HTML into Before stage (${formatKb(validation.bytes)}).`);
       await Promise.allSettled([

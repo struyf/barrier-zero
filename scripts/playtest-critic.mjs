@@ -51,7 +51,7 @@ try {
   const simBtn = page.getByRole('button', { name: /Simulate & Fix/i }).first();
   await simBtn.click();
 
-  // Mid-run snapshot na 6s om live voortgang & thought pill te controleren
+  // Mid-run snapshot after 6s to verify live progress and thought pill
   await page.waitForTimeout(6000);
   await page.screenshot({ path: path.join(OUT_DIR, '02-mid-run.png') });
 
@@ -90,7 +90,7 @@ try {
   const hasFocusTrapAfter = /Patched via[\s\S]{0,160}FOCUS TRAP/i.test(afterText);
   const hasZeroDefectsAfter = /Patched via[\s\S]{0,160}0 defects/i.test(afterText);
 
-  // Check Code Diff tab voor persona status (BLOCKED -> GOAL REACHED)
+  // Check Code Diff tab for persona status (BLOCKED -> GOAL REACHED)
   let personaDeltaLine = null;
   const diffTab = page.getByRole('button', { name: /Code Diff/i }).first();
   if (await diffTab.isVisible()) {

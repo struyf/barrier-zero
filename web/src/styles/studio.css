@@ -253,6 +253,10 @@ button:focus-visible,
   transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
 
+.btn[hidden] {
+  display: none;
+}
+
 .btn:hover {
   background: #1b2742;
   border-color: rgba(148, 163, 184, 0.5);

@@ -840,4 +840,131 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('resets viewport mode to target persona recommended viewport and clears stale After state on selectTargetById', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      // Seed the 3 built-in targets and stub iframe mountHtml so selectTargetById runs deterministically in JSDOM
+      const mockTargets = [
+        {
+          id: 'civic-permit',
+          title: 'Municipal Housing & Utility Assistance Portal',
+          category: 'Civic Services',
+          default_persona: 'maya' as const,
+          user_goal: 'Submit application cleanly',
+          naive_linter_score: 96,
+          html: '<!doctype html><html><body><h1>Civic</h1></body></html>',
+        },
+        {
+          id: 'transit-kiosk',
+          title: 'Regional Rail & Bus Pass Kiosk',
+          category: 'Public Transit',
+          default_persona: 'arthur' as const,
+          user_goal: 'Confirm regional day pass',
+          naive_linter_score: 98,
+          html: '<!doctype html><html><body><h1>Transit</h1></body></html>',
+        },
+        {
+          id: 'shift-roster',
+          title: 'Workplace Shift & Leave Swap Portal',
+          category: 'Workforce Ops',
+          default_persona: 'amina' as const,
+          user_goal: 'Enable weekend swap and submit shift swap request',
+          naive_linter_score: 94,
+          html: '<!doctype html><html><body><h1>Shift Roster</h1></body></html>',
+        },
+      ];
+      (app as unknown as { targets: typeof mockTargets }).targets = mockTargets;
+
+      const mountedModes: Array<{ slot: string; mode: string }> = [];
+      const mockBeforeMount = vi.fn(async (_html: string, mode: string) => {
+        mountedModes.push({ slot: 'before', mode });
+        return { ...BEFORE_SNAP, viewport_mode: mode as ProbeSnapshot['viewport_mode'] };
+      });
+      const mockAfterMount = vi.fn(async (_html: string, mode: string) => {
+        mountedModes.push({ slot: 'after', mode });
+        return {
+          ...AFTER_SNAP,
+          viewport_mode: mode as ProbeSnapshot['viewport_mode'],
+          visible_copy_sample: 'After · Waiting for Patch',
+        };
+      });
+      (app as unknown as { beforeBridge: { mountHtml: typeof mockBeforeMount } }).beforeBridge.mountHtml =
+        mockBeforeMount;
+      (app as unknown as { afterBridge: { mountHtml: typeof mockAfterMount } }).afterBridge.mountHtml =
+        mockAfterMount;
+
+      // 1. Switch to Transit Kiosk -> resets viewport to zoom_200 (Arthur)
+      await app.selectTargetById('transit-kiosk');
+      expect(app.getViewportMode()).toBe('zoom_200');
+      expect(root.querySelector<HTMLElement>('#frame-before')?.dataset.mode).toBe('zoom_200');
+      expect(root.querySelector<HTMLElement>('#frame-after')?.dataset.mode).toBe('zoom_200');
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('[data-vp-mode="zoom_200"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('true');
+
+      // Simulate stale remediated After stage and Code Diff tab left over from Transit Kiosk
+      (app as unknown as { afterIsPlaceholder: boolean }).afterIsPlaceholder = false;
+      app.setDrawerTab('diff');
+      expect(app.getActiveDrawerTab()).toBe('diff');
+
+      // 2. Switch to Shift Roster -> MUST reset viewport from zoom_200 to i18n_expand_35 (Amina)
+      // and clear stale After stage + drawer tab state
+      await app.selectTargetById('shift-roster');
+      expect(app.getViewportMode()).toBe('i18n_expand_35');
+      expect(root.querySelector<HTMLElement>('#frame-before')?.dataset.mode).toBe('i18n_expand_35');
+      expect(root.querySelector<HTMLElement>('#frame-after')?.dataset.mode).toBe('i18n_expand_35');
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('[data-vp-mode="zoom_200"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('false');
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('[data-vp-mode="i18n_expand_35"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('true');
+      expect(app.hasMountedAfterPatch()).toBe(false);
+      expect(app.getActiveDrawerTab()).toBe('agent');
+      expect(root.querySelector('#meta-after')?.textContent).toContain('Waiting for patch');
+      expect(root.querySelector<HTMLElement>('#after-preview-overlay')?.hidden).toBe(false);
+      expect(root.querySelector('#after-preview-cta-btn')?.textContent).toContain(
+        'Run Amina on Shift Roster'
+      );
+      expect(mountedModes.slice(-2)).toEqual([
+        { slot: 'before', mode: 'i18n_expand_35' },
+        { slot: 'after', mode: 'i18n_expand_35' },
+      ]);
+
+      // 3. Switch back to Civic Portal -> resets viewport to desktop (Maya)
+      await app.selectTargetById('civic-permit');
+      expect(app.getViewportMode()).toBe('desktop');
+      expect(root.querySelector<HTMLElement>('#frame-before')?.dataset.mode).toBe('desktop');
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('[data-vp-mode="desktop"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('true');
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      dom.window.close();
+    }
+  });
 });

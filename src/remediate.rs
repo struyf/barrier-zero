@@ -331,11 +331,14 @@ pub fn remediation_system_instruction() -> String {
         cycles focus cleanly inside the open modal without blocking Escape, and restores focus to the trigger control on close.\n\
      2. SEMANTIC INTERACTIVE ROLES & ARIA: Replace clickable non-semantic `<div onclick>` or `<span>` controls with native `<button type=\"button\">` \
         (or add proper `role=\"switch\"`, `aria-checked=\"true|false\"`, `tabindex=\"0\"`, and `Enter`/`Space` keydown activation). \
+        For custom toggle/switch controls (such as `.custom-switch` or `[data-switch]`), replace the `<div>` with a native `<button type=\"button\" role=\"switch\" aria-checked=\"true|false\" aria-label=\"...\">` \
+        whose button hit box is at least `48px × 44px` (`min-width: 48px; min-height: 44px;`, centering a decorative pill track marked `aria-hidden=\"true\"` inside the button), \
+        and update `aria-checked` dynamically whenever toggled by click, `Enter`, or `Space`. \
         Ensure every icon-only button has a clear `aria-label` (or visible text) and mark decorative SVGs `aria-hidden=\"true\"`. \
         Add clear visible `:focus-visible` focus rings on all interactive elements.\n\
      3. COMPACT 360px / 200% ZOOM / +35% LOCALIZATION LAYOUT & OCCLUSION: Eliminate horizontal clipping (`CLIP_X`), vertical clipping (`CLIP_Y`), \
         and sticky-footer/overlay occlusion (`OCCLUDED`). Use `flex-wrap: wrap`, responsive CSS grid (`min-width: 0`), `white-space: normal`, \
-        remove rigid `max-width` + `overflow: hidden` truncation on buttons/tabs/pills, ensure all primary interactive touch/click targets are at least `44px × 44px` \
+        remove rigid `max-width` + `overflow: hidden` truncation on buttons/tabs/pills, ensure ALL interactive touch/click targets (nav tabs, icon buttons, toggle switch buttons, and submit buttons) are at least `44px × 44px` \
         (`min-height: 44px; min-width: 44px`), and add sufficient bottom clearance (or switch sticky/fixed bars to normal flow on compact viewports) so no sticky footer ever covers primary buttons.\n\
      4. WCAG AA CONTRAST & NON-COLOR CUES: Ensure all text, badges, muted labels, and buttons achieve >= 4.5:1 WCAG AA contrast ratio against their backgrounds. \
         Never rely on color alone to communicate urgent/required status — always pair status dots/colors with explicit high-contrast text labels.\n\

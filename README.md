@@ -2,7 +2,7 @@
 
 **Autonomous Multimodal Web Accessibility, Localization & Cognitive-Friction Simulator with Closed-Loop Live Code Remediation.**
 
-- **Live Public App (Google Cloud Run — zero login, zero API-key wall):** [https://barrier-zero-987983970797.europe-west1.run.app](https://barrier-zero-987983970797.europe-west1.run.app)
+- **Live Public App (Google Cloud Run — zero login, zero API-key wall):** [https://barrier-zero-svjmvfhtsq-ew.a.run.app](https://barrier-zero-svjmvfhtsq-ew.a.run.app)
 - **Built newly for:** *Build the future with the Gemini API (New Year Virtual Hackathon, Dec 31, 2026 – Jan 10, 2027)*
 
 ---
@@ -14,7 +14,7 @@ Static accessibility linters routinely award **94–98 / 100** scores to pages t
 - **Low-vision (200% zoom) & compact 360dp mobile users (*Arthur*)** encounter clipped primary CTAs (`overflow: hidden`), sub-44px tap targets, 2.1:1 low-contrast badges, and sticky footers covering confirm buttons.
 - **Non-native & civic-service users (+35% localization expansion, *Amina*)** hit truncated translated labels, color-only status pills, and opaque bureaucratic jargon.
 
-**BarrierZero** replaces passive checklists with an interactive split-stage workbench (**Before** vs. **After Remediated**) that experiences the live UI, proves the barrier audibly and visually, synthesizes a minimal surgical patch, and re-verifies the fix live in one click.
+**BarrierZero** replaces passive checklists with a **Stage-First split-viewport workbench** (**Before** vs. **After**). Opening the app puts the live websites immediately front-and-center beneath a slim toolbar and 3-second clarity strip with above-the-fold persona pills (`Maya`, `Arthur`, `Amina`). Click **Simulate & Fix** once to watch the autonomous persona hit real barriers directly on the live page, synthesize a minimal surgical patch, hot-mount the fix into the **After** stage, and re-verify to **0 defects** — with on-demand screen-reader audio and live captions whenever you want to hear the difference.
 
 ---
 
@@ -22,11 +22,11 @@ Static accessibility linters routinely award **94–98 / 100** scores to pages t
 
 ```mermaid
 flowchart LR
-    UI["Split-Stage Web Studio (TypeScript + Vite)<br/>Before / After Sandboxed Iframes + DOM Physics Probe"]
+    UI["Stage-First Web Studio (TypeScript + Vite)<br/>Slim Toolbar + Split Before / After Iframes + Live Thought Pills + 3-Tab Inspector"]
     API["Rust Axum Server (FROM scratch on Cloud Run)<br/>IP Rate Limiter + SSRF Guard + Backoff/Jitter + Diff Engine"]
     DEC["POST /v1beta/decisions<br/>gemini-decision-2<br/>(4 Parallel Calibrated Rubrics)"]
     PER["POST /v1beta/interactions<br/>gemini-helium<br/>(Stateful Persona Loop)"]
-    TTS["POST /v1beta/interactions<br/>gemini-3.8-flash-tts<br/>(Audible Screen-Reader WAV)"]
+    TTS["POST /v1beta/interactions<br/>gemini-3.8-flash-tts<br/>(On-Demand Screen-Reader WAV)"]
     REM["POST /v1beta/interactions<br/>gemini-helium / gemini-4-neon<br/>(Surgical HTML/CSS/ARIA Patch)"]
 
     UI -->|"ProbeSnapshot JSON"| API
@@ -37,16 +37,23 @@ flowchart LR
     API -->|"Patched HTML + Multi-Hunk Unified Diff"| UI
 ```
 
-### Closed-Loop 5-Stage Pipeline
+### Stage-First Studio Experience
 
-1. **Deterministic DOM Physics & A11y Probe (`web/`):** Mounts target HTML inside `<iframe sandbox="allow-scripts">` across four viewport stress modes (`desktop`, `mobile_360`, `zoom_200`, `i18n_expand_35`) and measures rendered `getBoundingClientRect()` clipping/occlusion, Tab order, modal focus traps, `<44px` touch targets, accessible names/roles, and computed WCAG contrast ratios.
-2. **Parallel Calibrated Rubric Triage (`POST /api/triage` -> `POST /v1beta/decisions` on `gemini-decision-2`):** Evaluates `focus_escapability` (`escapable` | `trapped`), `visual_clipping`, `screen_reader_clarity`, and `plain_language_clarity` in a single forward pass with calibrated probability distributions and zero output tokens.
-3. **Stateful Autonomous Persona Agents (`POST /api/persona/step` -> `POST /v1beta/interactions` on `gemini-helium`):** Navigates the live DOM turn-by-turn with `store: true`, `previous_interaction_id`, and strict scalar JSON Schema actions (`TAB`, `SHIFT_TAB`, `ENTER`, `SPACE`, `ESCAPE`, `CLICK_ID`, `GOAL_REACHED`, `BLOCKED`).
-4. **Audible Screen-Reader Proof (`POST /api/tts` -> `POST /v1beta/interactions` on `gemini-3.8-flash-tts`):** Synthesizes *Before* vs. *After* screen-reader announcements (`audio/wav` with `speech_metadata` assistive delivery) backed by a bounded in-memory SHA-256 LRU cache (`X-TTS-Cache: HIT|MISS`).
-5. **Surgical Remediation, Escalation & Live Re-Verification (`POST /api/remediate` -> `gemini-helium` / `gemini-4-neon`):**
+- **Slim Top Toolbar:** Switch between the 3 showcase targets (`Civic Portal`, `Transit Kiosk`, `Shift Roster`), open the `URL / HTML` modal loader, toggle viewport stress modes (`Desktop`, `360px`, `200% Zoom`, `+35% i18n`), or launch **Simulate & Fix**. Switching targets automatically resets the viewport mode to that target's recommended persona viewport and clears stale `After` stage state.
+- **3-Second Clarity Strip & Personas:** Displays a plain-language overview alongside above-the-fold persona pills (`Maya · Blind/Keyboard`, `Arthur · 200% Zoom`, `Amina · +35% Language`) synced with the lower inspector.
+- **Dual Sandboxed Viewports (`Before` vs. `After`):** Occupy the primary fold with floating live agent thought pills showing each step directly over the active website, a 3-step invite card on `After` prior to patching, and a collapsible **Manual Controls** bar for direct keyboard/click debugging.
+- **On-Demand Screen-Reader Audio & Live Captions:** Keeps the main **Simulate & Fix** loop fast and non-blocking; clicking **Hear Blind User (Before)** or **Hear Blind User (After)** triggers immediate spinner loading feedback and a live caption bar above the viewports while streaming `gemini-3.8-flash-tts` audio.
+- **3-Tab Inspection Drawer Below the Stage:** Cleanly separates **Agent & Audio**, **Rubric Scores** (with collapsible DOM & Accessibility Tree diagnostics), and **Code Diff** (multi-hunk Unified Git Diff + `.patch` / `.html` download).
+
+### Closed-Loop `Simulate & Fix` Pipeline
+
+1. **Page Scan (`web/` DOM Physics & A11y Probe):** Mounts target HTML inside `<iframe sandbox="allow-scripts">` across four viewport stress modes (`desktop`, `mobile_360`, `zoom_200`, `i18n_expand_35`) and measures rendered `getBoundingClientRect()` clipping/occlusion, Tab order, modal focus traps, `<44px` touch targets, accessible names/roles, and computed WCAG contrast ratios.
+2. **Calibrated Rubric Triage (`POST /api/triage` -> `POST /v1beta/decisions` on `gemini-decision-2`):** Evaluates `focus_escapability` (`escapable` | `trapped`), `visual_clipping`, `screen_reader_clarity`, and `plain_language_clarity` in a single forward pass with calibrated probability distributions and zero output tokens.
+3. **Stateful Persona Simulation (`POST /api/persona/step` -> `POST /v1beta/interactions` on `gemini-helium`):** Navigates the live DOM turn-by-turn with `store: true`, `previous_interaction_id`, and strict scalar JSON Schema actions (`TAB`, `SHIFT_TAB`, `ENTER`, `SPACE`, `ESCAPE`, `CLICK_ID`, `GOAL_REACHED`, `BLOCKED`).
+4. **Surgical Remediation & Live Hot-Mount (`POST /api/remediate` -> `gemini-helium` / `gemini-4-neon`):**
    - Automatically escalates to `gemini-4-neon` when `focus_escapability == "trapped"` co-occurs with at least two severe rubrics (`>= 1.5`), or when **Deep Repair** is requested.
    - Strips runtime probe artifacts (`data-bz-id`, `data-bz-expanded`, `<script data-bz-probe>`) and Markdown fences, preserves multi-line indentation (with literal `\n` unescaping and a deterministic Rust HTML/CSS multi-line pretty-formatter fallback whenever a model collapses line count below 35% of `original_html`), and computes a clean multi-hunk Unified Git Diff (`--- a/target.html`, `+++ b/target.html`).
-   - Hot-mounts the patched HTML into the **After Remediated** iframe and automatically re-runs the DOM physics probe, `gemini-decision-2` rubrics, and persona verification to prove resolution.
+5. **Closed-Loop Re-Verification (`After` Stage) + On-Demand Audio Proof (`POST /api/tts`):** Hot-mounts the patched HTML into the **After** iframe and automatically re-runs the DOM physics probe, `gemini-decision-2` rubrics, and persona verification (`GOAL_REACHED` with `0` defects). Users can compare *Before* vs. *After* screen-reader announcements on demand via `gemini-3.8-flash-tts` (`audio/wav`, `speech_metadata` assistive delivery, bounded in-memory SHA-256 cache with `X-TTS-Cache: HIT|MISS`).
 
 ### Built-In Showcase Targets & Custom Inputs
 
@@ -122,7 +129,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test        # Deterministic unit + in-process mock HTTP integration tests
 cargo run
 ```
-Open `http://localhost:8080` and click **Run Full Closed-Loop Demo**.
+Open `http://localhost:8080` and click **Simulate & Fix**.
 
 ---
 
