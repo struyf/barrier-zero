@@ -58,6 +58,7 @@ $deployArgs = @(
     '--max-instances=3',
     '--concurrency=40',
     '--timeout=180',
+    '--quiet',
     "--set-env-vars=$envVars"
 )
 & gcloud @deployArgs
@@ -67,3 +68,4 @@ $liveUrl = ((& gcloud run services describe $ServiceName --project=$ProjectId --
 Write-Host "[OK] Live Cloud Run URL: $liveUrl" -ForegroundColor Green
 $health = Invoke-RestMethod -Method Get -Uri ($liveUrl + '/api/health') -TimeoutSec 20
 Write-Host ('[HEALTH] ' + ($health | ConvertTo-Json -Compress)) -ForegroundColor Green
+return $liveUrl

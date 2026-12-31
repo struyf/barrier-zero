@@ -12,6 +12,96 @@ $ProjDir     = Split-Path -Parent $PSScriptRoot
 $TasksFile   = Join-Path $ProjDir 'TASKS.md'
 $BuilderFile = Join-Path $PSScriptRoot 'builder.md'
 $Utf8NoBom   = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $Utf8NoBom
+
+function Get-ObjProp {
+    param([object]$Obj, [string]$Name, [object]$Default = $null)
+    if ($null -eq $Obj) { return $Default }
+    $p = $Obj.PSObject.Properties[$Name]
+    if ($null -ne $p -and $null -ne $p.Value) { return $p.Value }
+    return $Default
+}
+
+function Invoke-AgyStream {
+    param([string[]]$Arguments)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        & agy @Arguments 2>&1 | ForEach-Object {
+            $line = "$_"
+            if ([string]::IsNullOrWhiteSpace($line)) { return }
+            $ts = (Get-Date).ToString('HH:mm:ss')
+            $trim = $line.Trim()
+            if (-not $trim.StartsWith('{')) {
+                Write-Host "  [$ts] $trim" -ForegroundColor DarkGray
+                return
+            }
+            try {
+                $evt = $trim | ConvertFrom-Json -ErrorAction Stop
+                $evtType = [string](Get-ObjProp $evt 'event' '')
+                switch ($evtType) {
+                    'init' {
+                        $initObj = Get-ObjProp $evt 'init'
+                        $m = Get-ObjProp $initObj 'model' $Model
+                        Write-Host "  [$ts] [INIT] model=$m | timeout=$Timeout" -ForegroundColor Cyan
+                    }
+                    'step_update' {
+                        $su    = Get-ObjProp $evt 'step_update'
+                        $state = [string](Get-ObjProp $su 'state' '')
+                        if ($state -notin @('DONE', 'FAILED', 'ERROR')) { return }
+                        $idx   = Get-ObjProp $su 'step_index' '?'
+                        $sType = [string](Get-ObjProp $su 'step_type' '')
+                        if ($sType -eq 'tool') {
+                            $tName = [string](Get-ObjProp $su 'tool_name' 'tool')
+                            $tInfo = Get-ObjProp $su 'tool_info'
+                            $parms = Get-ObjProp $tInfo 'parameters'
+                            $hint  = ''
+                            if ($null -ne $parms) {
+                                foreach ($pk in @('CommandLine', 'command', 'TargetFile', 'AbsolutePath', 'FilePath', 'DirectoryPath', 'Query')) {
+                                    $pv = Get-ObjProp $parms $pk ''
+                                    if (-not [string]::IsNullOrWhiteSpace("$pv")) {
+                                        $s = ("$pv" -replace '\s+', ' ').Trim()
+                                        if ($s.Length -gt 95) { $s = $s.Substring(0, 92) + '...' }
+                                        $hint = " -> $s"
+                                        break
+                                    }
+                                }
+                            }
+                            $clr = if ($state -eq 'DONE') { 'DarkCyan' } else { 'Red' }
+                            Write-Host "  [$ts] [STEP $idx] $tName$hint ($state)" -ForegroundColor $clr
+                        } elseif ($sType -eq 'agent_response') {
+                            $sum  = [string](Get-ObjProp $su 'summary' '')
+                            $uObj = Get-ObjProp $su 'usage'
+                            $uTxt = ''
+                            if ($null -ne $uObj) {
+                                $inK  = [Math]::Round(([long](Get-ObjProp $uObj 'input_tokens' 0)) / 1000.0, 1)
+                                $caK  = [Math]::Round(([long](Get-ObjProp $uObj 'cache_read_tokens' 0)) / 1000.0, 1)
+                                $outT = [long](Get-ObjProp $uObj 'output_tokens' 0)
+                                $uTxt = " [in=${inK}k, cache=${caK}k, out=$outT]"
+                            }
+                            $sClean = ($sum -replace '\s+', ' ').Trim()
+                            if ($sClean.Length -gt 120) { $sClean = $sClean.Substring(0, 117) + '...' }
+                            Write-Host "  [$ts] [TURN $idx]$uTxt $sClean" -ForegroundColor Gray
+                        }
+                    }
+                    'result' {
+                        $res  = Get-ObjProp $evt 'result'
+                        $st   = [string](Get-ObjProp $res 'status' 'DONE')
+                        $dur  = [Math]::Round([double](Get-ObjProp $res 'duration_seconds' 0), 1)
+                        $trns = Get-ObjProp $res 'num_turns' '?'
+                        Write-Host "  [$ts] [RESULT] $st (${dur}s, turns=$trns)" -ForegroundColor Green
+                    }
+                }
+            } catch {
+                Write-Host "  [$ts] $trim" -ForegroundColor DarkGray
+            }
+        }
+        return $(if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE })
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
 
 function Invoke-VerificationGate {
     $failures = [System.Collections.Generic.List[string]]::new()
@@ -97,17 +187,18 @@ while ($completed -lt $MaxTasks) {
     $passed     = $false
 
     for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $trimmedErr = if ($gateErrors.Length -gt 6000) { $gateErrors.Substring(0, 6000) + "`n...[truncated]" } else { $gateErrors }
         $prompt = if ($attempt -eq 1) {
             "$builderSys`n`nCURRENT TASK TO IMPLEMENT:`n$taskTxt"
         } else {
-            "$builderSys`n`nCURRENT TASK:`n$taskTxt`n`nFIX THE FOLLOWING DETERMINISTIC VERIFICATION GATE ERRORS:`n$gateErrors"
+            "$builderSys`n`nCURRENT TASK:`n$taskTxt`n`nFIX THE FOLLOWING DETERMINISTIC VERIFICATION GATE ERRORS:`n$trimmedErr"
         }
 
         $agyArgs = @(
             '--mode', 'auto',
             '--dangerously-skip-permissions',
             '--disable-slash-commands',
-            '--output-format', 'text',
+            '--output-format', 'stream-json',
             '--print-timeout', $Timeout
         )
         if (-not [string]::IsNullOrWhiteSpace($Model) -and $Model -ne 'auto') {
@@ -115,11 +206,10 @@ while ($completed -lt $MaxTasks) {
         }
         $agyArgs += @('-p', $prompt)
 
-        Write-Host "[FACTORY] agy poging $attempt/3 (model=$Model)..." -ForegroundColor Yellow
+        Write-Host "[FACTORY] agy poging $attempt/3 (model=$Model, stream-json)..." -ForegroundColor Yellow
         Push-Location -LiteralPath $ProjDir
         try {
-            & agy @agyArgs
-            $agyExit = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+            $agyExit = Invoke-AgyStream -Arguments $agyArgs
         } finally {
             Pop-Location
         }
@@ -127,6 +217,7 @@ while ($completed -lt $MaxTasks) {
             Write-Warning "[FACTORY] agy gaf exit-code $agyExit op poging $attempt/3."
         }
 
+        Write-Host '[GATE] Verificatie draaien (secret-scan + cargo clippy + cargo test + web build)...' -ForegroundColor Cyan
         $errs = @(Invoke-VerificationGate)
         if ($errs.Count -eq 0) {
             $passed = $true
@@ -157,5 +248,5 @@ while ($completed -lt $MaxTasks) {
     }
 
     $completed++
-    Write-Host "[OK] Voltooid & gecommit ($completed/$MaxTasks): $shortTitle" -ForegroundColor Green
+    Write-Host "[OK] Voltooid & gepusht ($completed/$MaxTasks): $shortTitle" -ForegroundColor Green
 }
