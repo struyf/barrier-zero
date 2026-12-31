@@ -132,6 +132,84 @@ export interface FetchTargetResponse {
 export interface ApiErrorResponse {
   error: string;
   code?: string;
+  retry_after_seconds?: number;
+}
+
+export type StudioErrorKind =
+  | 'quota'
+  | 'config'
+  | 'unavailable'
+  | 'network'
+  | 'validation'
+  | 'upstream';
+
+export interface StudioErrorNotice {
+  kind: StudioErrorKind;
+  title: string;
+  message: string;
+  suggestion: string;
+  code?: string;
+  status?: number;
+  retryable: boolean;
+  retryAfterSeconds?: number;
+  sourceStage?: string;
+}
+
+export type QuickDemoStageId =
+  | 'probe'
+  | 'triage'
+  | 'persona_before'
+  | 'tts_before'
+  | 'patch'
+  | 'verify';
+
+export type QuickDemoStageStatus =
+  | 'pending'
+  | 'active'
+  | 'done'
+  | 'warning'
+  | 'error'
+  | 'skipped';
+
+export interface QuickDemoStageState {
+  id: QuickDemoStageId;
+  label: string;
+  shortLabel: string;
+  modelTag: string;
+  status: QuickDemoStageStatus;
+  detail: string | null;
+  elapsedMs: number | null;
+}
+
+export type QuickDemoPhase =
+  | 'idle'
+  | 'running'
+  | 'completed'
+  | 'error'
+  | 'cancelled';
+
+export interface QuickDemoState {
+  phase: QuickDemoPhase;
+  activeStageId: QuickDemoStageId | null;
+  failedStageId: QuickDemoStageId | null;
+  targetTitle: string | null;
+  personaName: string | null;
+  startedAtMs: number | null;
+  totalElapsedMs: number | null;
+  stages: QuickDemoStageState[];
+  errorNotice: StudioErrorNotice | null;
+  proofHeadline: string | null;
+  summaryMetrics: {
+    beforeDefects: number | null;
+    afterDefects: number | null;
+    beforeFocus: string | null;
+    afterFocus: string | null;
+    beforePersona: PersonaRunStatus | null;
+    afterPersona: PersonaRunStatus | null;
+    modelUsed: string | null;
+    escalated: boolean;
+    ttsReady: boolean;
+  };
 }
 
 export type TargetSourceKind = 'showcase' | 'custom' | 'url';
@@ -161,7 +239,8 @@ export interface StudioActionLogEntry {
     | 'PERSONA'
     | 'TTS'
     | 'REMEDIATE'
-    | 'VERIFY';
+    | 'VERIFY'
+    | 'DEMO';
   effect: string;
   previous_node_id: string | null;
   active_node_id: string | null;

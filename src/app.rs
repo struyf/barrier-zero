@@ -61,17 +61,44 @@ struct HealthModels {
 struct ApiErrorBody {
     error: String,
     code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
 }
 
 fn error_response(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    (
+    error_response_with_retry(status, code, message, None)
+}
+
+fn error_response_with_retry(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+    retry_after_seconds: Option<u64>,
+) -> Response {
+    let mut resp = (
         status,
         Json(ApiErrorBody {
             error: message.into(),
             code,
+            retry_after_seconds,
         }),
     )
-        .into_response()
+        .into_response();
+    if let Some(secs) = retry_after_seconds {
+        if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+    }
+    resp
+}
+
+fn rate_limit_response() -> Response {
+    error_response_with_retry(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "Rate limit exceeded for this IP; please wait a moment and try again.",
+        Some(15),
+    )
 }
 
 fn gemini_error_response(err: GeminiError) -> Response {
@@ -81,15 +108,17 @@ fn gemini_error_response(err: GeminiError) -> Response {
             "gemini_not_configured",
             "GEMINI_API_KEY is not configured on the server.",
         ),
-        GeminiError::HttpStatus { status: 429, message } => error_response(
+        GeminiError::HttpStatus { status: 429, message } => error_response_with_retry(
             StatusCode::TOO_MANY_REQUESTS,
             "gemini_quota_exceeded",
             format!("Gemini API rate limit or quota exceeded: {message}"),
+            Some(20),
         ),
-        GeminiError::HttpStatus { status: 503, message } => error_response(
+        GeminiError::HttpStatus { status: 503, message } => error_response_with_retry(
             StatusCode::SERVICE_UNAVAILABLE,
             "gemini_unavailable",
             format!("Gemini API temporarily unavailable: {message}"),
+            Some(10),
         ),
         GeminiError::HttpStatus { status, message } => error_response(
             StatusCode::BAD_GATEWAY,
@@ -166,11 +195,7 @@ async fn fetch_target_handler(
 ) -> Response {
     let client_ip = extract_client_ip(&headers, connect_info);
     if !state.limiter.check_and_consume(client_ip, 1.0) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Rate limit exceeded for this IP; please wait a moment and try again.",
-        );
+        return rate_limit_response();
     }
 
     match fetch_and_sanitize_target(&payload.url).await {
@@ -206,11 +231,7 @@ async fn triage_handler(
 ) -> Response {
     let client_ip = extract_client_ip(&headers, connect_info);
     if !state.limiter.check_and_consume(client_ip, 1.0) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Rate limit exceeded for this IP; please wait a moment and try again.",
-        );
+        return rate_limit_response();
     }
 
     if payload.probe.nodes.is_empty()
@@ -239,11 +260,7 @@ async fn persona_step_handler(
 ) -> Response {
     let client_ip = extract_client_ip(&headers, connect_info);
     if !state.limiter.check_and_consume(client_ip, 1.0) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Rate limit exceeded for this IP; please wait a moment and try again.",
-        );
+        return rate_limit_response();
     }
 
     if payload.user_goal.trim().is_empty() {
@@ -290,11 +307,7 @@ async fn tts_handler(
 ) -> Response {
     let client_ip = extract_client_ip(&headers, connect_info);
     if !state.limiter.check_and_consume(client_ip, 1.0) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Rate limit exceeded for this IP; please wait a moment and try again.",
-        );
+        return rate_limit_response();
     }
 
     let Some(transcript) = normalize_tts_transcript(&payload.transcript) else {
@@ -352,11 +365,7 @@ async fn remediate_handler(
 ) -> Response {
     let client_ip = extract_client_ip(&headers, connect_info);
     if !state.limiter.check_and_consume(client_ip, 1.0) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Rate limit exceeded for this IP; please wait a moment and try again.",
-        );
+        return rate_limit_response();
     }
 
     if payload.original_html.trim().is_empty() {

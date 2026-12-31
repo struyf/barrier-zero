@@ -1,3 +1,4 @@
+import { classifyStudioError, isAbortLikeError } from '../api/errorHandling';
 import {
   DEFAULT_PERSONA_MAX_STEPS,
   PERSONA_PROFILES,
@@ -35,7 +36,13 @@ import {
 } from '../api/remediateClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
+import {
+  createInitialQuickDemoState,
+  runClosedLoopDemoSequence,
+  type QuickDemoTtsOutcome,
+} from './demoOrchestrator';
 import { renderPersonaPanelMarkup } from './PersonaPanel';
+import { renderQuickDemoPanelMarkup } from './QuickDemoPanel';
 import { renderRemediationPanelMarkup } from './RemediationPanel';
 import { renderTriagePanelMarkup } from './TriagePanel';
 import { renderTtsProofPanelMarkup } from './TtsProofPanel';
@@ -49,10 +56,12 @@ import type {
   ProbeActionType,
   ProbeDefect,
   ProbeSnapshot,
+  QuickDemoState,
   RemediateResponse,
   RemediationState,
   StageSlot,
   StudioActionLogEntry,
+  StudioErrorNotice,
   TargetAppSummary,
   TriageResponse,
   TriageSlotState,
@@ -136,6 +145,10 @@ export class StudioApp {
   private reasoningModelName = 'gemini-helium';
   private escalationModelName = 'gemini-4-neon';
   private ttsModelName = 'gemini-3.8-flash-tts';
+  private geminiKeyConfigured: boolean | null = null;
+  private globalNotice: StudioErrorNotice | null = null;
+  private quickDemoState: QuickDemoState = createInitialQuickDemoState();
+  private quickDemoAbortController: AbortController | null = null;
   private runToken = 0;
   private remediationAbortController: AbortController | null = null;
   private remediationState: RemediationState = createInitialRemediationState();
@@ -242,11 +255,14 @@ export class StudioApp {
 
     this.clearBanner();
     this.cancelActiveRuns();
+    this.globalNotice = null;
+    this.quickDemoState = createInitialQuickDemoState();
     this.selectedPersona = found.default_persona;
     this.resetRemediationState();
     this.resetTriageState();
     this.resetPersonaSessions();
     this.resetTtsState();
+    this.renderQuickDemoPanel();
     this.renderTargetDock();
     this.updateStageSubtitles(found.title, 'Awaiting remediation patch');
 
@@ -280,6 +296,7 @@ export class StudioApp {
     this.syncTtsTranscripts();
     this.renderTriagePanel();
     this.renderRemediationPanel();
+    this.renderQuickDemoPanel();
     this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
@@ -303,6 +320,7 @@ export class StudioApp {
     this.syncTtsTranscripts();
     this.renderTriagePanel();
     this.renderRemediationPanel();
+    this.renderQuickDemoPanel();
     this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
@@ -329,14 +347,358 @@ export class StudioApp {
     return this.remediationState;
   }
 
+  getQuickDemoState(): QuickDemoState {
+    return this.quickDemoState;
+  }
+
   cancelActiveRuns(): void {
     this.runToken += 1;
+    if (this.quickDemoAbortController) {
+      this.quickDemoAbortController.abort();
+      this.quickDemoAbortController = null;
+    }
     if (this.remediationAbortController) {
       this.remediationAbortController.abort();
       this.remediationAbortController = null;
     }
     this.stopPersonaRun();
     this.stopAllTts();
+    if (this.quickDemoState.phase === 'running') {
+      this.quickDemoState = {
+        ...this.quickDemoState,
+        phase: 'cancelled',
+        activeStageId: null,
+      };
+      this.renderQuickDemoPanel();
+    }
+  }
+
+  stopFullDemo(): void {
+    this.cancelActiveRuns();
+    this.announce('Stopped closed-loop demo sequence.');
+  }
+
+  dismissGlobalNotice(): void {
+    this.globalNotice = null;
+    if (this.quickDemoState.errorNotice) {
+      this.quickDemoState = {
+        ...this.quickDemoState,
+        errorNotice: null,
+      };
+    }
+    this.renderQuickDemoPanel();
+  }
+
+  async runFullClosedLoopDemo(): Promise<QuickDemoState> {
+    if (!this.getSnapshot('before')) {
+      this.globalNotice = classifyStudioError(
+        new Error('Wait for the Before stage probe to initialize before starting the demo.'),
+        { sourceStage: 'DOM Physics Probe' }
+      );
+      this.renderQuickDemoPanel();
+      return this.quickDemoState;
+    }
+
+    this.cancelActiveRuns();
+    const token = ++this.runToken;
+    const controller = new AbortController();
+    this.quickDemoAbortController = controller;
+    this.globalNotice = null;
+
+    // Reset downstream panels so judges see a crisp Before -> After closed-loop proof
+    this.resetRemediationState();
+    this.resetTriageState();
+    this.resetPersonaSessions();
+    this.resetTtsState();
+    this.triageSlot = 'before';
+    this.personaSlot = 'before';
+    this.updateStageSubtitles(this.activeTarget.title, 'Awaiting remediation patch');
+    this.renderTriagePanel();
+    this.renderPersonaPanel();
+    this.renderRemediationPanel();
+
+    const personaProfile = PERSONA_PROFILES[this.selectedPersona];
+    if (this.viewportMode !== personaProfile.recommendedViewport) {
+      await this.setViewportMode(personaProfile.recommendedViewport);
+      if (token !== this.runToken || controller.signal.aborted) {
+        return this.quickDemoState;
+      }
+    }
+
+    this.announce(
+      `Starting 1-click closed-loop demo on ${this.activeTarget.title} with ${personaProfile.name}.`
+    );
+
+    try {
+      const finalState = await runClosedLoopDemoSequence({
+        targetTitle: this.activeTarget.title,
+        personaName: personaProfile.name,
+        signal: controller.signal,
+        onStateChange: (next) => {
+          if (token !== this.runToken) return;
+          this.quickDemoState = next;
+          this.renderQuickDemoPanel();
+        },
+        runProbeBefore: async () => {
+          const snap = await this.beforeBridge.runProbe();
+          this.renderStageTelemetry('before', snap);
+          this.syncTtsTranscripts();
+          this.renderTtsPanel();
+          this.renderInspector();
+          return snap;
+        },
+        runTriageBefore: async (sig) => {
+          this.triageSlot = 'before';
+          const res = await this.runTriage('before', sig, { throwOnError: true });
+          if (!res) {
+            throw new Error('Decision-2 triage did not return a calibrated response.');
+          }
+          return res;
+        },
+        runPersonaBefore: async (sig) => {
+          this.personaSlot = 'before';
+          const session = await this.runPersona('before', {
+            resetBeforeRun: true,
+            stepDelayMs: 300,
+            externalSignal: sig,
+          });
+          if (session.status === 'error') {
+            throw new Error(session.error ?? 'Autonomous persona step failed.');
+          }
+          return session;
+        },
+        runTtsProofBefore: async (sig) => this.runTtsStageForDemo('before', sig),
+        runPatchAndMount: async (sig) => {
+          const beforeSnap = this.getSnapshot('before');
+          if (!beforeSnap) {
+            throw new Error('Before stage probe snapshot unavailable for remediation.');
+          }
+          this.remediationState = {
+            ...this.remediationState,
+            phase: 'synthesizing',
+            error: null,
+            verification: null,
+          };
+          this.renderRemediationPanel();
+
+          const res = await requestRemediation(
+            {
+              original_html: stripProbeArtifactsFromHtml(this.activeTarget.html),
+              target_title: this.activeTarget.title,
+              user_goal: this.activeTarget.user_goal,
+              persona_id: this.selectedPersona,
+              deep_repair: this.remediationState.deepRepair,
+              probe: beforeSnap,
+              triage_summary: this.triageState.before.result,
+              failed_trace: serializeFailedTrace(this.personaState.before.steps),
+            },
+            fetch,
+            sig
+          );
+
+          if (token !== this.runToken || sig.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+
+          this.remediationState = {
+            ...this.remediationState,
+            phase: 'mounting',
+            result: res,
+            error: null,
+          };
+          this.pushLog(
+            'after',
+            'REMEDIATE',
+            `${res.model_used}${res.escalated ? ' [ESCALATED]' : ''} (${res.latency_ms}ms): ${res.change_summary}`,
+            null,
+            null,
+            false,
+            beforeSnap.defects.length
+          );
+          this.renderRemediationPanel();
+          this.updateStageSubtitles(
+            this.activeTarget.title,
+            `Patched via ${res.model_used} (${res.latency_ms}ms)`
+          );
+
+          const afterSnapshot = await this.loadAfterHtml(res.patched_html);
+          return { remediation: res, afterSnapshot };
+        },
+        runVerifyAfter: async (sig) => {
+          await this.verifyAfterStageInternal(token, sig);
+          const verification =
+            this.remediationState.verification ??
+            computeVerificationSummary({
+              beforeSnap: this.getSnapshot('before'),
+              afterSnap: this.getSnapshot('after'),
+              beforeTriage: this.triageState.before.result,
+              afterTriage: this.triageState.after.result,
+              beforePersona: this.personaState.before,
+              afterPersona: this.personaState.after,
+            });
+          return {
+            afterTriage: this.triageState.after.result,
+            afterPersona: this.personaState.after,
+            verification,
+          };
+        },
+      });
+
+      if (token === this.runToken) {
+        this.quickDemoState = finalState;
+        if (finalState.phase === 'completed') {
+          this.pushLog(
+            'after',
+            'DEMO',
+            `Closed-loop demo finished in ${((finalState.totalElapsedMs ?? 0) / 1000).toFixed(1)}s — ${finalState.proofHeadline ?? 'Verified'}`,
+            null,
+            this.getSnapshot('after')?.active_node_id ?? null,
+            this.getSnapshot('after')?.modal_trap_detected ?? false,
+            finalState.summaryMetrics.afterDefects ?? 0
+          );
+          this.renderInspector();
+          this.announce(finalState.proofHeadline ?? 'Closed-loop demo completed.');
+        } else if (finalState.phase === 'error' && finalState.errorNotice) {
+          this.announce(`Demo halted: ${finalState.errorNotice.title}`);
+        }
+        this.renderQuickDemoPanel();
+      }
+      return finalState;
+    } finally {
+      if (this.quickDemoAbortController === controller) {
+        this.quickDemoAbortController = null;
+      }
+    }
+  }
+
+  private async runTtsStageForDemo(
+    slot: StageSlot,
+    signal: AbortSignal
+  ): Promise<QuickDemoTtsOutcome> {
+    this.syncTtsTranscripts();
+    const transcript = this.ttsState[slot].transcript.trim();
+    if (!transcript) {
+      return {
+        ok: false,
+        detail: 'No transcript available for TTS synthesis.',
+      };
+    }
+
+    this.ttsState[slot] = {
+      ...this.ttsState[slot],
+      status: 'loading',
+      error: null,
+    };
+    this.renderTtsPanel();
+
+    try {
+      const result = await requestScreenReaderTts(
+        {
+          transcript,
+          voice: this.selectedTtsVoice,
+        },
+        fetch,
+        signal
+      );
+
+      if (signal.aborted) {
+        if (
+          result.objectUrl &&
+          typeof URL !== 'undefined' &&
+          typeof URL.revokeObjectURL === 'function'
+        ) {
+          URL.revokeObjectURL(result.objectUrl);
+        }
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const prevUrl = this.ttsState[slot].audioUrl;
+      if (
+        prevUrl &&
+        prevUrl !== result.objectUrl &&
+        typeof URL !== 'undefined' &&
+        typeof URL.revokeObjectURL === 'function'
+      ) {
+        URL.revokeObjectURL(prevUrl);
+      }
+
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        status: 'ready',
+        audioUrl: result.objectUrl,
+        audioTranscript: result.transcript,
+        audioVoice: result.voice,
+        cacheStatus: result.cacheStatus,
+        latencyMs: result.latencyMs,
+        byteLength: result.byteLength,
+        chars: result.chars,
+        cacheKeyPrefix: result.cacheKeyPrefix,
+        error: null,
+      };
+
+      const snap = this.getSnapshot(slot);
+      this.pushLog(
+        slot,
+        'TTS',
+        `${this.ttsModelName} (${result.latencyMs}ms, X-TTS-Cache: ${result.cacheStatus}, voice=${result.voice}, ${(result.byteLength / 1024).toFixed(1)} KB WAV)`,
+        snap?.active_node_id ?? null,
+        snap?.active_node_id ?? null,
+        snap?.modal_trap_detected ?? false,
+        snap?.defects.length ?? 0
+      );
+      this.renderTtsPanel();
+      this.renderInspector();
+
+      if (!result.objectUrl) {
+        return {
+          ok: true,
+          cacheStatus: result.cacheStatus,
+          detail: `WAV synthesized (${result.cacheStatus})`,
+        };
+      }
+
+      const played = await this.playAudioUrlForSlot(slot, result.objectUrl, signal);
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      if (played) {
+        return {
+          ok: true,
+          autoplayBlocked: false,
+          cacheStatus: result.cacheStatus,
+          detail: `Played WAV (${result.cacheStatus} · ${result.latencyMs}ms)`,
+        };
+      }
+
+      return {
+        ok: true,
+        autoplayBlocked: true,
+        cacheStatus: result.cacheStatus,
+        detail: `WAV ready (${result.cacheStatus}) · click Play to hear`,
+      };
+    } catch (err) {
+      if (signal.aborted || isAbortLikeError(err)) {
+        throw err;
+      }
+      const message =
+        err instanceof TtsApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'TTS synthesis failed.';
+      this.ttsState[slot] = {
+        ...this.ttsState[slot],
+        status: 'error',
+        error: message,
+      };
+      this.renderTtsPanel();
+      return {
+        ok: false,
+        error: err,
+        detail: message,
+      };
+    }
   }
 
   cancelRemediation(): void {
@@ -479,6 +841,7 @@ export class StudioApp {
         phase: 'error',
         error: message,
       };
+      this.maybeSurfaceGlobalNotice(err, 'Surgical Remediation');
       this.renderRemediationPanel();
       this.announce(`Remediation failed: ${message}`);
       return null;
@@ -572,6 +935,7 @@ export class StudioApp {
     if (this.isPersonaRunning()) return;
     this.selectedPersona = personaId;
     this.resetPersonaSessions();
+    this.renderQuickDemoPanel();
     this.announce(`Selected autonomous persona: ${PERSONA_PROFILES[personaId].name}`);
   }
 
@@ -672,15 +1036,23 @@ export class StudioApp {
     }
   }
 
-  async runTriage(slot: StageSlot, signal?: AbortSignal): Promise<TriageResponse | null> {
+  async runTriage(
+    slot: StageSlot,
+    signal?: AbortSignal,
+    options: { throwOnError?: boolean } = {}
+  ): Promise<TriageResponse | null> {
     const snap = this.getSnapshot(slot);
     if (!snap) {
+      const msg = `Wait for the ${slot} stage probe to complete before running triage.`;
       this.triageState[slot] = {
         ...this.triageState[slot],
         loading: false,
-        error: `Wait for the ${slot} stage probe to complete before running triage.`,
+        error: msg,
       };
       this.renderTriagePanel();
+      if (options.throwOnError) {
+        throw new Error(msg);
+      }
       return null;
     }
 
@@ -716,6 +1088,7 @@ export class StudioApp {
       }
 
       this.decisionModelName = res.model;
+      this.globalNotice = null;
       this.triageState[slot] = {
         loading: false,
         stale: false,
@@ -740,6 +1113,7 @@ export class StudioApp {
       );
       this.renderTriagePanel();
       this.renderRemediationPanel();
+      this.renderQuickDemoPanel();
       this.renderInspector();
       this.announce(
         `Calibrated triage completed for ${slot} stage in ${res.latency_ms} milliseconds with zero output tokens.`
@@ -752,6 +1126,9 @@ export class StudioApp {
           loading: false,
         };
         this.renderTriagePanel();
+        if (options.throwOnError) {
+          throw err;
+        }
         return null;
       }
       const message =
@@ -765,8 +1142,12 @@ export class StudioApp {
         loading: false,
         error: message,
       };
+      this.maybeSurfaceGlobalNotice(err, 'Decision-2 Triage');
       this.renderTriagePanel();
       this.announce(`Triage failed for ${slot} stage: ${message}`);
+      if (options.throwOnError) {
+        throw err;
+      }
       return null;
     }
   }
@@ -949,6 +1330,8 @@ export class StudioApp {
           </div>
         </header>
 
+        <section id="quick-demo-slot" class="quick-demo-slot" aria-label="1-Click Judge Quick-Demo"></section>
+
         <section id="pipeline-slot-top" class="pipeline-slot" aria-label="Target selector and URL/HTML loader"></section>
 
         <main class="studio-main">
@@ -1075,6 +1458,7 @@ export class StudioApp {
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
     });
 
+    this.renderQuickDemoPanel();
     this.renderTargetDock();
     this.syncTtsTranscripts();
     this.renderTriagePanel();
@@ -1235,10 +1619,13 @@ export class StudioApp {
         html: res.sanitized_html,
       };
       this.cancelActiveRuns();
+      this.globalNotice = null;
+      this.quickDemoState = createInitialQuickDemoState();
       this.resetRemediationState();
       this.resetTriageState();
       this.resetPersonaSessions();
       this.resetTtsState();
+      this.renderQuickDemoPanel();
       this.renderTargetDock();
       this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
       this.showBanner(
@@ -1303,10 +1690,13 @@ export class StudioApp {
         html: rawHtml,
       };
       this.cancelActiveRuns();
+      this.globalNotice = null;
+      this.quickDemoState = createInitialQuickDemoState();
       this.resetRemediationState();
       this.resetTriageState();
       this.resetPersonaSessions();
       this.resetTtsState();
+      this.renderQuickDemoPanel();
       this.renderTargetDock();
       this.updateStageSubtitles(title, 'Custom comparison or awaiting patch');
       this.closeCustomDrawer();
@@ -1520,6 +1910,7 @@ export class StudioApp {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as HealthResponse;
       dot.className = data.gemini_key_configured ? 'health-dot ok' : 'health-dot warn';
+      this.geminiKeyConfigured = data.gemini_key_configured;
       this.decisionModelName = data.models.decision || 'gemini-decision-2';
       this.reasoningModelName = data.models.reasoning || 'gemini-helium';
       this.escalationModelName = data.models.escalation || 'gemini-4-neon';
@@ -1527,6 +1918,7 @@ export class StudioApp {
       text.textContent = `${data.models.reasoning} · ${data.models.decision}`;
       const pill = this.mustQuery<HTMLElement>('#health-pill');
       pill.title = `v${data.version} | reasoning=${data.models.reasoning} | escalation=${data.models.escalation} | decision=${data.models.decision} | tts=${data.models.tts}`;
+      this.renderQuickDemoPanel();
       this.renderTriagePanel();
       this.renderRemediationPanel();
       this.renderTtsPanel();
@@ -1534,6 +1926,7 @@ export class StudioApp {
     } catch {
       dot.className = 'health-dot warn';
       text.textContent = 'Local Probe Mode';
+      this.renderQuickDemoPanel();
     }
   }
 
@@ -1651,20 +2044,22 @@ export class StudioApp {
         .join('');
 
       body.innerHTML = `
-        <table class="a11y-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Tag / Role</th>
-              <th>Accessible Name</th>
-              <th>Focus</th>
-              <th>Contrast</th>
-              <th>Physics</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
+        <div class="a11y-table-wrap">
+          <table class="a11y-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Tag / Role</th>
+                <th>Accessible Name</th>
+                <th>Focus</th>
+                <th>Contrast</th>
+                <th>Physics</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
       `;
 
       body.querySelectorAll<HTMLButtonElement>('[data-row-hl]').forEach((btn) => {
@@ -1865,6 +2260,7 @@ export class StudioApp {
         `${name} completed the goal on ${slot} stage in ${state.current_step} steps.`
       );
     } else if (state.status === 'error' && state.error) {
+      this.maybeSurfaceGlobalNotice(new Error(state.error), 'Autonomous Persona Agent');
       this.announce(`Persona agent error: ${state.error}`);
     }
   }
@@ -2140,6 +2536,7 @@ export class StudioApp {
         status: 'error',
         error: message,
       };
+      this.maybeSurfaceGlobalNotice(err, 'Audible TTS Proof');
       this.renderTtsPanel();
       this.announce(`Screen-reader audio failed for ${slot}: ${message}`);
       return false;
@@ -2537,6 +2934,60 @@ export class StudioApp {
       const filename = buildDownloadFilename(this.activeTarget.id, 'html');
       this.triggerTextDownload(filename, htmlText, 'text/html;charset=utf-8');
       this.announce(`Downloaded ${filename}`);
+    });
+  }
+
+  private maybeSurfaceGlobalNotice(err: unknown, sourceStage: string): void {
+    const notice = classifyStudioError(err, { sourceStage });
+    if (
+      notice.kind === 'quota' ||
+      notice.kind === 'config' ||
+      notice.kind === 'unavailable' ||
+      notice.kind === 'network'
+    ) {
+      this.globalNotice = notice;
+      this.renderQuickDemoPanel();
+    }
+  }
+
+  private renderQuickDemoPanel(): void {
+    const host = this.root.querySelector<HTMLElement>('#quick-demo-slot');
+    if (!host) return;
+
+    const personaProfile = PERSONA_PROFILES[this.selectedPersona];
+    host.innerHTML = renderQuickDemoPanelMarkup({
+      demo: this.quickDemoState,
+      activeTargetTitle: this.activeTarget.title,
+      selectedPersonaLabel: `${personaProfile.name} (${personaProfile.badge})`,
+      canRunDemo: this.beforeBridge.snapshot !== null && Boolean(this.activeTarget.html.trim()),
+      geminiKeyConfigured: this.geminiKeyConfigured,
+      globalNotice: this.globalNotice,
+    });
+
+    host.querySelector<HTMLButtonElement>('#run-full-demo-btn')?.addEventListener('click', () => {
+      void this.runFullClosedLoopDemo();
+    });
+
+    host.querySelector<HTMLButtonElement>('#stop-full-demo-btn')?.addEventListener('click', () => {
+      this.stopFullDemo();
+    });
+
+    host.querySelector<HTMLButtonElement>('#retry-demo-notice-btn')?.addEventListener('click', () => {
+      this.dismissGlobalNotice();
+      void this.runFullClosedLoopDemo();
+    });
+
+    host.querySelector<HTMLButtonElement>('#dismiss-resilience-btn')?.addEventListener('click', () => {
+      this.dismissGlobalNotice();
+    });
+
+    host.querySelector<HTMLButtonElement>('#demo-jump-diff-btn')?.addEventListener('click', () => {
+      const el = this.root.querySelector<HTMLElement>('#remediation-slot');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    host.querySelector<HTMLButtonElement>('#demo-hear-ab-btn')?.addEventListener('click', () => {
+      void this.compareTtsBeforeAfter();
     });
   }
 

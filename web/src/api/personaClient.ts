@@ -80,12 +80,14 @@ export function isTerminalAgentAction(action: AgentActionType): boolean {
 export class PersonaApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = 'PersonaApiError';
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -127,16 +129,24 @@ export async function requestPersonaStep(
   if (!resp.ok) {
     let message = `Persona step failed (HTTP ${resp.status})`;
     let code: string | undefined;
+    let retryAfterSeconds: number | undefined;
+    const headerRetry = Number(resp.headers?.get('retry-after'));
+    if (Number.isFinite(headerRetry) && headerRetry > 0) {
+      retryAfterSeconds = headerRetry;
+    }
     try {
       const errBody = (await resp.json()) as ApiErrorResponse;
       if (errBody?.error) {
         message = errBody.error;
       }
       code = errBody?.code;
+      if (typeof errBody?.retry_after_seconds === 'number' && errBody.retry_after_seconds > 0) {
+        retryAfterSeconds = errBody.retry_after_seconds;
+      }
     } catch {
       // Preserve HTTP status fallback
     }
-    throw new PersonaApiError(message, resp.status, code);
+    throw new PersonaApiError(message, resp.status, code, retryAfterSeconds);
   }
 
   const data = (await resp.json()) as PersonaStepResponse;

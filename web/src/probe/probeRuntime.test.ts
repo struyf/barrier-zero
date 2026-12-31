@@ -204,4 +204,67 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(injected).toContain('data-bz-probe="runtime"');
     expect(injected).toContain('"channelId":"ch-1"');
   });
+
+  it('detects clickable non-semantic div fare cards, low contrast badges, and sticky occlusion at 200% zoom', () => {
+    const kioskHtml = `<!doctype html><html><body style="background:#f1f5f9;">
+      <div id="fare-offpeak" class="fare-card" onclick="window.__picked = true" style="background:#ffffff;color:#0f172a;">
+        <span>Off-Peak Regional Day Pass</span>
+        <span id="fare-badge" style="background:#eef2f6;color:#9ea9b8;">Valid after 09:00</span>
+      </div>
+      <button id="confirm-pass" type="button" style="background:#1d4ed8;color:#ffffff;">Confirm &amp; Pay</button>
+      <footer id="sticky-bar" style="position:fixed;bottom:0;left:0;right:0;height:82px;background:#0b2545;color:#ffffff;">Total</footer>
+    </body></html>`;
+
+    const dom = new JSDOM(kioskHtml, { runScripts: 'dangerously', pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 390, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 430, configurable: true });
+
+    mockRect(doc.getElementById('fare-offpeak')!, { left: 16, top: 80, width: 358, height: 64 });
+    mockRect(doc.getElementById('fare-badge')!, { left: 24, top: 108, width: 160, height: 20 });
+    mockRect(doc.getElementById('confirm-pass')!, { left: 16, top: 365, width: 160, height: 44 });
+    mockRect(doc.getElementById('sticky-bar')!, { left: 0, top: 348, width: 390, height: 82 });
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'zoom_200' });
+    const snap = probe.runProbe();
+
+    const kinds = new Set(snap.defects.map((d) => d.kind));
+    expect(kinds.has('keyboard_unreachable')).toBe(true);
+    expect(kinds.has('low_contrast')).toBe(true);
+    expect(kinds.has('occluded_control')).toBe(true);
+
+    // Clicking a non-existent node_id reports clean ok=false effect
+    const missing = probe.executeAction('CLICK_ID', 'bz-does-not-exist');
+    expect(missing.ok).toBe(false);
+    expect(missing.effect.toLowerCase()).toContain('not found');
+  });
+
+  it('detects missing ARIA switch semantics and horizontal clipping under +35% i18n expansion', () => {
+    const rosterHtml = `<!doctype html><html><body>
+      <nav style="display:flex;overflow:hidden;width:240px;">
+        <button id="nav-swap" type="button" style="max-width:110px;white-space:nowrap;overflow:hidden;">Shift Swaps</button>
+      </nav>
+      <div id="weekend-toggle" class="custom-switch" onclick="this.classList.toggle('on')"></div>
+    </body></html>`;
+
+    const dom = new JSDOM(rosterHtml, { runScripts: 'dangerously', pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 360, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 430, configurable: true });
+
+    const navBtn = doc.getElementById('nav-swap')!;
+    const toggle = doc.getElementById('weekend-toggle')!;
+    mockRect(navBtn, { left: 260, top: 12, width: 140, height: 34 });
+    mockRect(toggle, { left: 280, top: 90, width: 38, height: 22 });
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'i18n_expand_35' });
+    const snap = probe.runProbe();
+
+    const kinds = new Set(snap.defects.map((d) => d.kind));
+    expect(kinds.has('missing_aria_state')).toBe(true);
+    expect(kinds.has('clipped_content')).toBe(true);
+    expect(kinds.has('small_touch_target')).toBe(true);
+  });
 });

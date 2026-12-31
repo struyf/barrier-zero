@@ -30,12 +30,14 @@ export const TTS_VOICE_OPTIONS: ReadonlyArray<TtsVoiceOption> = [
 export class TtsApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = 'TtsApiError';
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -321,16 +323,24 @@ export async function requestScreenReaderTts(
   if (!resp.ok) {
     let message = `Screen-reader audio synthesis failed (HTTP ${resp.status})`;
     let code: string | undefined;
+    let retryAfterSeconds: number | undefined;
+    const headerRetry = Number(resp.headers?.get('retry-after'));
+    if (Number.isFinite(headerRetry) && headerRetry > 0) {
+      retryAfterSeconds = headerRetry;
+    }
     try {
       const errBody = (await resp.json()) as ApiErrorResponse;
       if (errBody?.error) {
         message = errBody.error;
       }
       code = errBody?.code;
+      if (typeof errBody?.retry_after_seconds === 'number' && errBody.retry_after_seconds > 0) {
+        retryAfterSeconds = errBody.retry_after_seconds;
+      }
     } catch {
       // Preserve HTTP fallback message
     }
-    throw new TtsApiError(message, resp.status, code);
+    throw new TtsApiError(message, resp.status, code, retryAfterSeconds);
   }
 
   const buf = await resp.arrayBuffer();

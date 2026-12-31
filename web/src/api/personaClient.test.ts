@@ -324,4 +324,91 @@ describe('personaClient & PersonaPanel stateful agent loop', () => {
     expect(finalState.status).toBe('stopped');
     expect(finalState.steps).toHaveLength(1);
   });
+
+  it('enforces max_steps cap and preserves prior timeline entries when a later turn errors', async () => {
+    const capCaller = vi.fn(async (req: PersonaStepRequest): Promise<PersonaStepResponse> => ({
+      interaction_id: `cap_${req.step_index}`,
+      model: 'gemini-helium',
+      latency_ms: 80,
+      action: 'TAB',
+      target_node_id: null,
+      persona_thought: `Step ${req.step_index}`,
+      spoken_screen_reader: 'Button.',
+      barrier_summary: null,
+      usage: {
+        total_tokens: 90,
+        total_input_tokens: 70,
+        total_cached_tokens: 20,
+        total_output_tokens: 20,
+        total_thought_tokens: 5,
+      },
+    }));
+
+    const capped = await runPersonaSessionLoop(createInitialPersonaSession('amina', 2), {
+      slot: 'before',
+      targetTitle: 'Shift Roster',
+      userGoal: 'Toggle swap switch',
+      getSnapshot: () => SAMPLE_PROBE,
+      executeDomAction: async (action) => ({
+        ok: true,
+        action,
+        effect: 'Focused next button',
+        previous_node_id: 'bz-1',
+        active_node_id: 'bz-2',
+        modal_trap_detected: false,
+        snapshot: SAMPLE_PROBE,
+      }),
+      callPersonaStep: capCaller,
+      stepDelayMs: 0,
+    });
+    expect(capped.status).toBe('max_steps');
+    expect(capped.steps).toHaveLength(2);
+    expect(capped.total_tokens).toBe(180);
+
+    // Mid-loop 429 error on step 2 keeps step 1 intact in timeline
+    const errCaller = vi.fn(async (req: PersonaStepRequest): Promise<PersonaStepResponse> => {
+      if (req.step_index === 2) {
+        throw new PersonaApiError('Rate limit exceeded', 429, 'rate_limited', 15);
+      }
+      return {
+        interaction_id: 'ok_1',
+        model: 'gemini-helium',
+        latency_ms: 110,
+        action: 'TAB',
+        target_node_id: null,
+        persona_thought: 'First turn succeeded.',
+        spoken_screen_reader: 'Button, Submit.',
+        barrier_summary: null,
+        usage: {
+          total_tokens: 120,
+          total_input_tokens: 90,
+          total_cached_tokens: 0,
+          total_output_tokens: 30,
+          total_thought_tokens: 10,
+        },
+      };
+    });
+
+    const errored = await runPersonaSessionLoop(createInitialPersonaSession('maya', 4), {
+      slot: 'before',
+      targetTitle: 'Civic Portal',
+      userGoal: 'Submit',
+      getSnapshot: () => SAMPLE_PROBE,
+      executeDomAction: async (action) => ({
+        ok: true,
+        action,
+        effect: 'Moved focus',
+        previous_node_id: null,
+        active_node_id: 'bz-2',
+        modal_trap_detected: false,
+        snapshot: SAMPLE_PROBE,
+      }),
+      callPersonaStep: errCaller,
+      stepDelayMs: 0,
+    });
+    expect(errored.status).toBe('error');
+    expect(errored.steps).toHaveLength(1);
+    expect(errored.last_interaction_id).toBe('ok_1');
+    expect(errored.error).toContain('Rate limit exceeded');
+  });
 });

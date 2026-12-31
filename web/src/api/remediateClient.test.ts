@@ -6,6 +6,7 @@ import {
   createInitialRemediationState,
   parseUnifiedDiff,
   requestRemediation,
+  serializeFailedTrace,
   stripProbeArtifactsFromHtml,
 } from './remediateClient';
 import { renderRemediationPanelMarkup } from '../studio/RemediationPanel';
@@ -273,5 +274,107 @@ describe('remediateClient', () => {
     expect(html).toContain('Download .html');
     expect(html).toContain('diff-add');
     expect(html).toContain('diff-del');
+  });
+
+  it('parses multi-hunk unified diffs with CRLF normalization, empty diffs, and caps failed trace serialization', () => {
+    const empty = parseUnifiedDiff('   \n');
+    expect(empty.lines).toHaveLength(0);
+    expect(empty.stats).toEqual({ additions: 0, deletions: 0, hunks: 0 });
+
+    const multiHunk = [
+      '--- a/target.html',
+      '+++ b/target.html',
+      '@@ -2,2 +2,3 @@',
+      ' <head>',
+      '+  <style>.focus:focus-visible { outline: 2px solid blue; }</style>',
+      ' </head>',
+      '@@ -20,2 +21,1 @@',
+      '-  <div onclick="x()">Card</div>',
+      ' </body>',
+    ].join('\r\n');
+
+    const parsed = parseUnifiedDiff(multiHunk);
+    expect(parsed.stats).toEqual({ additions: 1, deletions: 1, hunks: 2 });
+    const hunk2Del = parsed.lines.find((l) => l.kind === 'del');
+    expect(hunk2Del?.oldLine).toBe(20);
+    expect(hunk2Del?.newLine).toBeNull();
+
+    // serializeFailedTrace caps at 10 steps
+    const fakeSteps = Array.from({ length: 14 }, (_, idx) => ({
+      step_index: idx + 1,
+      max_steps: 6,
+      timestamp: '12:00:00',
+      slot: 'before' as const,
+      persona_id: 'maya' as const,
+      interaction_id: `int_${idx + 1}`,
+      previous_interaction_id: idx === 0 ? null : `int_${idx}`,
+      model: 'gemini-helium',
+      latency_ms: 150,
+      action: 'TAB' as const,
+      target_node_id: null,
+      persona_thought: 'Stepping',
+      spoken_screen_reader: 'Button',
+      barrier_summary: null,
+      dom_effect: 'Moved focus',
+      previous_node_id: null,
+      active_node_id: 'bz-1',
+      modal_trap_detected: false,
+      defect_count: 1,
+      usage: {
+        total_tokens: 100,
+        total_input_tokens: 80,
+        total_cached_tokens: 0,
+        total_output_tokens: 20,
+        total_thought_tokens: 0,
+      },
+    }));
+    const serialized = serializeFailedTrace(fakeSteps);
+    expect(serialized).toHaveLength(10);
+    expect(serialized[9].step_index).toBe(10);
+
+    // Partial patch when After persona is still blocked
+    const partial = computeVerificationSummary({
+      beforeSnap: SAMPLE_BEFORE_SNAP,
+      afterSnap: SAMPLE_AFTER_SNAP,
+      beforeTriage: SAMPLE_BEFORE_TRIAGE,
+      afterTriage: SAMPLE_AFTER_TRIAGE,
+      beforePersona: { ...createInitialPersonaSession('maya'), status: 'blocked' },
+      afterPersona: { ...createInitialPersonaSession('maya'), status: 'blocked' },
+    });
+    expect(partial.resolved).toBe(false);
+    expect(partial.headline).toContain('Partial Patch');
+  });
+
+  it('extracts retryAfterSeconds from 429 remediation responses', async () => {
+    const quotaFetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '20' }),
+      json: async () => ({
+        error: 'Gemini quota exceeded',
+        code: 'gemini_quota_exceeded',
+        retry_after_seconds: 20,
+      }),
+    });
+
+    await expect(
+      requestRemediation(
+        {
+          original_html: '<html><body><button>X</button></body></html>',
+          user_goal: 'Fix',
+          persona_id: 'maya',
+          deep_repair: false,
+          probe: SAMPLE_BEFORE_SNAP,
+          triage_summary: null,
+          failed_trace: [],
+        },
+        quotaFetch as unknown as typeof fetch
+      )
+    ).rejects.toMatchObject({
+      name: 'RemediateApiError',
+      status: 429,
+      code: 'gemini_quota_exceeded',
+      retryAfterSeconds: 20,
+    });
   });
 });
