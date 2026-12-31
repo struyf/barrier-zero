@@ -58,8 +58,11 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #f4f6f9;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: #f1f5f9;
       color: #0f172a;
       line-height: 1.45;
     }
@@ -73,145 +76,65 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
       gap: 10px;
       border-bottom: 3px solid #2563eb;
     }
-    .civic-brand {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      font-weight: 700;
-      font-size: 0.92rem;
-      white-space: nowrap;
-    }
+    .civic-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 0.92rem; min-width: 0; }
     .civic-crest {
-      width: 26px;
-      height: 26px;
-      border-radius: 6px;
-      background: #2563eb;
-      display: inline-grid;
-      place-items: center;
-      font-size: 0.72rem;
-      font-weight: 800;
-      color: #ffffff;
+      width: 26px; height: 26px; border-radius: 6px; background: #2563eb;
+      display: inline-grid; place-items: center; font-size: 0.72rem; font-weight: 800; color: #fff; flex-shrink: 0;
     }
-    .header-tools {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
+    .header-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .header-link {
-      background: #1e3a5f;
-      color: #e2e8f0;
-      border: 1px solid #33557f;
-      border-radius: 6px;
-      padding: 6px 10px;
-      font-size: 0.76rem;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
+      background: #1e3a5f; color: #e2e8f0; border: 1px solid #33557f; border-radius: 6px;
+      padding: 6px 10px; font-size: 0.76rem; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
     .icon-btn {
-      width: 32px;
-      height: 32px;
-      border-radius: 6px;
-      border: 1px solid #486581;
-      background: #1e3a5f;
-      color: #f8fafc;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
+      width: 32px; height: 32px; border-radius: 6px; border: 1px solid #486581;
+      background: #1e3a5f; color: #f8fafc; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
     }
     .icon-btn-light {
-      width: 30px;
-      height: 30px;
-      border-radius: 6px;
-      border: 1px solid #cbd5e1;
-      background: #f8fafc;
-      color: #334155;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
+      width: 30px; height: 30px; border-radius: 6px; border: 1px solid #cbd5e1;
+      background: #f8fafc; color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
     }
-    main {
-      max-width: 580px;
-      margin: 0 auto;
-      padding: 14px 16px 24px;
+    .dept-strip {
+      background: #e2e8f0; border-bottom: 1px solid #cbd5e1; padding: 6px 16px; font-size: 0.75rem; color: #1e293b;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px;
     }
-    .case-banner {
-      background: #ffffff;
-      border: 1px solid #d9e2ec;
-      border-radius: 10px;
-      padding: 14px 16px;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+    .dept-tag { font-weight: 700; color: #0f172a; }
+    .step-bar {
+      margin: 0; padding: 8px 16px; list-style: none; background: #fff; border-bottom: 1px solid #dbe2ea;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 0.76rem; color: #334155;
     }
-    h1 {
-      margin: 0 0 6px;
-      font-size: 1.12rem;
-      color: #102a43;
+    .step-item { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .step-num {
+      width: 20px; height: 20px; border-radius: 999px; display: inline-grid; place-items: center;
+      font-size: 0.7rem; font-weight: 700; background: #e2e8f0; color: #1e293b; flex-shrink: 0;
     }
+    .step-item.done .step-num { background: #047857; color: #fff; }
+    .step-item.active { color: #1e3a8a; }
+    .step-item.active .step-num { background: #1d4ed8; color: #fff; }
+    main { width: 100%; max-width: 960px; margin: 0 auto; padding: 16px 16px 24px; flex: 1; }
+    .portal-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+    @media (max-width: 520px) { .portal-grid { grid-template-columns: 1fr; } }
+    .case-banner, .info-aside {
+      background: #fff; border: 1px solid #d9e2ec; border-radius: 10px; padding: 14px 16px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05); min-width: 0;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.08rem; color: #102a43; }
     .legal-notice {
-      margin: 0 0 12px;
-      font-size: 0.8rem;
-      color: #334e68;
-      background: #f0f4f8;
-      border-left: 3px solid #2563eb;
-      padding: 8px 10px;
-      border-radius: 4px;
+      margin: 0 0 12px; font-size: 0.8rem; color: #334e68; background: #f0f4f8;
+      border-left: 3px solid #2563eb; padding: 8px 10px; border-radius: 4px;
     }
-    .field-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-      margin-bottom: 12px;
-    }
-    @media (max-width: 420px) {
-      .field-grid { grid-template-columns: 1fr; }
-    }
-    label {
-      display: block;
-      font-size: 0.76rem;
-      font-weight: 600;
-      color: #243b53;
-      margin-bottom: 4px;
-    }
-    input[type="text"],
-    select {
-      width: 100%;
-      padding: 8px 10px;
-      border: 1px solid #bcccdc;
-      border-radius: 6px;
-      font-size: 0.84rem;
-      color: #102a43;
-      background: #ffffff;
+    .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+    @media (max-width: 420px) { .field-grid { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 0.76rem; font-weight: 600; color: #243b53; margin-bottom: 4px; }
+    input[type="text"], select {
+      width: 100%; padding: 8px 10px; border: 1px solid #bcccdc; border-radius: 6px; font-size: 0.84rem; color: #102a43; background: #fff;
     }
     .upload-strip {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      background: #f8fafc;
-      border: 1px dashed #9fb3c8;
-      border-radius: 8px;
-      padding: 9px 11px;
-      margin-bottom: 12px;
-      font-size: 0.8rem;
-      color: #334e68;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: #f8fafc; border: 1px dashed #9fb3c8; border-radius: 8px; padding: 9px 11px; margin-bottom: 12px; font-size: 0.8rem; color: #334e68;
     }
-    .upload-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .cta-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-top: 12px;
-      overflow: hidden;
-    }
+    .upload-actions { display: flex; align-items: center; gap: 6px; }
+    .cta-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; overflow: hidden; }
     .submit-cta {
       background: #1d4ed8;
       color: #ffffff;
@@ -226,56 +149,36 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
       max-width: 192px;
       flex-shrink: 0;
     }
-    .status-line {
-      font-size: 0.78rem;
-      color: #1e40af;
-      font-weight: 600;
+    .status-line { font-size: 0.78rem; color: #1e40af; font-weight: 600; }
+    .aside-title { margin: 0 0 8px; font-size: 0.86rem; font-weight: 700; color: #0f172a; }
+    .aside-kv {
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px;
+      padding: 6px 0; border-bottom: 1px solid #e2e8f0; font-size: 0.77rem; color: #334155;
+    }
+    .aside-kv strong { color: #0f172a; }
+    .aside-note {
+      margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; background: #f8fafc;
+      border: 1px solid #dbe2ea; font-size: 0.75rem; color: #334155;
+    }
+    .civic-footer {
+      margin-top: auto; background: #e2e8f0; border-top: 1px solid #cbd5e1; padding: 9px 16px; font-size: 0.73rem; color: #334155;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px;
     }
     .modal-backdrop {
-      display: none;
-      position: fixed;
-      inset: 0;
-      background: rgba(16, 42, 67, 0.72);
-      align-items: center;
-      justify-content: center;
-      z-index: 90;
-      padding: 14px;
+      display: none; position: fixed; inset: 0; background: rgba(16, 42, 67, 0.72);
+      align-items: center; justify-content: center; z-index: 90; padding: 14px;
     }
     .modal-backdrop.open { display: flex; }
     .modal-panel {
-      width: 100%;
-      max-width: 370px;
-      background: #ffffff;
-      border-radius: 10px;
-      padding: 16px;
+      width: 100%; max-width: 370px; background: #fff; border-radius: 10px; padding: 16px;
       box-shadow: 0 20px 44px rgba(15, 23, 42, 0.35);
     }
-    .modal-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 8px;
-    }
-    .modal-head h2 {
-      margin: 0;
-      font-size: 0.96rem;
-      color: #102a43;
-    }
-    .modal-desc {
-      margin: 0 0 10px;
-      font-size: 0.79rem;
-      color: #486581;
-    }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .modal-head h2 { margin: 0; font-size: 0.96rem; color: #102a43; }
+    .modal-desc { margin: 0 0 10px; font-size: 0.79rem; color: #334155; }
     .modal-submit {
-      margin-top: 10px;
-      width: 100%;
-      padding: 9px 12px;
-      background: #1d4ed8;
-      color: #ffffff;
-      border: none;
-      border-radius: 6px;
-      font-weight: 600;
-      cursor: pointer;
+      margin-top: 10px; width: 100%; padding: 9px 12px; background: #1d4ed8; color: #fff;
+      border: none; border-radius: 6px; font-weight: 600; cursor: pointer;
     }
   </style>
 </head>
@@ -297,48 +200,77 @@ const CIVIC_PERMIT_HTML: &str = r#"<!doctype html>
     </div>
   </header>
 
+  <div class="dept-strip">
+    <span class="dept-tag">Department of Housing &amp; Community Stability</span>
+    <span>FY 2026–2027 · Case #MH-2026-8842</span>
+  </div>
+
+  <ol class="step-bar" aria-label="Application progress">
+    <li class="step-item done"><span class="step-num" aria-hidden="true">1</span><span>Details</span></li>
+    <li class="step-item active" aria-current="step"><span class="step-num" aria-hidden="true">2</span><span>Documents</span></li>
+    <li class="step-item"><span class="step-num" aria-hidden="true">3</span><span>Submit</span></li>
+  </ol>
+
   <main>
-    <section class="case-banner">
-      <h1>Municipal Housing &amp; Utility Assistance Application</h1>
-      <p class="legal-notice">
-        Pursuant to Municipal Ordinance §44-B(iii), non-exempt domiciliary applicants must attest antecedent
-        fiscal-quarter solvency thresholds and furnish corroborated arrears instrumentation prior to
-        provisional disbursement adjudication.
-      </p>
+    <div class="portal-grid">
+      <section class="case-banner">
+        <h1>Municipal Housing &amp; Utility Assistance Application</h1>
+        <p class="legal-notice">
+          Pursuant to Municipal Ordinance §44-B(iii), non-exempt domiciliary applicants must attest antecedent
+          fiscal-quarter solvency thresholds and furnish corroborated arrears instrumentation prior to
+          provisional disbursement adjudication.
+        </p>
 
-      <form id="relief-form" onsubmit="return false;">
-        <div class="field-grid">
-          <div>
-            <label for="account-no">Utility Account Number</label>
-            <input type="text" id="account-no" value="UTL-88421-W" />
+        <form id="relief-form" onsubmit="return false;">
+          <div class="field-grid">
+            <div>
+              <label for="account-no">Utility Account Number</label>
+              <input type="text" id="account-no" value="UTL-88421-W" />
+            </div>
+            <div>
+              <label for="benefit-program">Assistance Allocation Tier</label>
+              <select id="benefit-program">
+                <option value="winter">Winter Heating Assistance (€180)</option>
+                <option value="arrears">Municipal Arrears Deferral (€240)</option>
+              </select>
+            </div>
           </div>
-          <div>
-            <label for="benefit-program">Assistance Allocation Tier</label>
-            <select id="benefit-program">
-              <option value="winter">Winter Heating Assistance (€180)</option>
-              <option value="arrears">Municipal Arrears Deferral (€240)</option>
-            </select>
-          </div>
-        </div>
 
-        <div class="upload-strip">
-          <span id="upload-label">Income attestation packet: pending verification</span>
-          <div class="upload-actions">
-            <button type="button" class="icon-btn-light" id="attach-doc-btn">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-              </svg>
-            </button>
+          <div class="upload-strip">
+            <span id="upload-label">Income attestation packet: pending verification</span>
+            <div class="upload-actions">
+              <button type="button" class="icon-btn-light" id="attach-doc-btn">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                </svg>
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div class="cta-bar">
-          <span class="status-line" id="submission-status">Ready for attestation</span>
-          <button type="button" class="submit-cta" id="submit-relief-btn">Submit Provisional Relief Adjudication</button>
-        </div>
-      </form>
-    </section>
+          <div class="cta-bar">
+            <span class="status-line" id="submission-status">Ready for attestation</span>
+            <button type="button" class="submit-cta" id="submit-relief-btn">Submit Provisional Relief Adjudication</button>
+          </div>
+        </form>
+      </section>
+
+      <aside class="info-aside" aria-label="Program summary and deadlines">
+        <h2 class="aside-title">Program Summary &amp; Deadlines</h2>
+        <div class="aside-kv"><span>Winter Heating Credit</span><strong>€180 direct</strong></div>
+        <div class="aside-kv"><span>Review Turnaround</span><strong>3–5 business days</strong></div>
+        <div class="aside-kv"><span>Filing Deadline</span><strong>31 March 2027</strong></div>
+        <div class="aside-kv"><span>Resident Desk</span><strong>Mon–Fri 08:30–17:00</strong></div>
+        <p class="aside-note">
+          Approved credits apply directly to your municipal utility ledger. Keep your dossier reference number for status inquiries.
+        </p>
+      </aside>
+    </div>
   </main>
+
+  <footer class="civic-footer">
+    <span>Metro Civic Services · Housing &amp; Utility Relief Division</span>
+    <span>Official Resident Portal · Form MH-44B</span>
+  </footer>
 
   <div class="modal-backdrop" id="help-modal" role="dialog" aria-modal="true" data-focus-trap="true">
     <div class="modal-panel">
@@ -418,58 +350,126 @@ const TRANSIT_KIOSK_HTML: &str = r#"<!doctype html>
     html { font-size: 15px; }
     body {
       margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
       font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #f1f5f9;
       color: #0f172a;
       line-height: 1.4;
+      padding-bottom: 84px;
     }
     .kiosk-header {
       background: #0b2545;
       color: #ffffff;
-      padding: 0.65rem 1rem;
+      padding: 0.55rem 1rem;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.5rem;
+      gap: 0.45rem;
+      border-bottom: 3px solid #2563eb;
     }
     .kiosk-brand {
       font-weight: 800;
-      font-size: 0.95rem;
+      font-size: 0.94rem;
       letter-spacing: -0.01em;
     }
     .station-tag {
-      font-size: 0.74rem;
+      font-size: 12px;
       background: #133c6d;
       color: #dbeafe;
-      padding: 0.2rem 0.55rem;
+      padding: 3px 9px;
       border-radius: 999px;
+      font-weight: 600;
     }
+    .kiosk-strip {
+      background: #e2e8f0;
+      border-bottom: 1px solid #cbd5e1;
+      padding: 5px 14px;
+      font-size: 12px;
+      color: #1e293b;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px 12px;
+    }
+    .kiosk-steps {
+      margin: 0;
+      padding: 6px 14px;
+      list-style: none;
+      background: #ffffff;
+      border-bottom: 1px solid #dbe2ea;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+      font-size: 12px;
+      color: #334155;
+      font-weight: 600;
+    }
+    .kiosk-step { display: inline-flex; align-items: center; gap: 5px; }
+    .kiosk-step-num {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      background: #e2e8f0;
+      color: #1e293b;
+      flex-shrink: 0;
+    }
+    .kiosk-step.active { color: #1e3a8a; }
+    .kiosk-step.active .kiosk-step-num { background: #1d4ed8; color: #ffffff; }
     main {
-      max-width: 560px;
+      width: 100%;
+      max-width: 960px;
       margin: 0 auto;
-      padding: 0.75rem 1rem 0.5rem;
+      padding: 10px 14px 16px;
+      flex: 1;
+    }
+    .kiosk-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 520px) {
+      .kiosk-grid { grid-template-columns: 1fr; }
+    }
+    .kiosk-primary,
+    .kiosk-aside {
+      background: #ffffff;
+      border: 1px solid #d9e2ec;
+      border-radius: 10px;
+      padding: 12px 14px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+      min-width: 0;
     }
     h1 {
-      margin: 0 0 0.25rem;
-      font-size: 1.08rem;
+      margin: 0 0 0.2rem;
+      font-size: 1.04rem;
       color: #0f172a;
     }
     .kiosk-sub {
-      margin: 0 0 0.65rem;
-      font-size: 0.8rem;
-      color: #475569;
+      margin: 0 0 0.55rem;
+      font-size: 0.78rem;
+      color: #334155;
     }
     .fare-grid {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
-      margin-bottom: 0.7rem;
+      gap: 0.42rem;
+      margin-bottom: 0.55rem;
     }
     .fare-card {
       background: #ffffff;
       border: 2px solid #cbd5e1;
       border-radius: 10px;
-      padding: 0.6rem 0.85rem;
+      padding: 0.48rem 0.75rem;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -483,37 +483,38 @@ const TRANSIT_KIOSK_HTML: &str = r#"<!doctype html>
     }
     .fare-name {
       font-weight: 700;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       color: #0f172a;
       display: block;
     }
     /* Deliberate ~2.1:1 contrast ratio (#9ea9b8 on #eef2f6) */
     .fare-badge {
       display: inline-block;
-      margin-top: 0.2rem;
+      margin-top: 0.16rem;
       background: #eef2f6;
       color: #9ea9b8;
-      padding: 0.14rem 0.48rem;
+      padding: 0.12rem 0.45rem;
       border-radius: 999px;
-      font-size: 0.74rem;
+      font-size: 0.72rem;
       font-weight: 600;
     }
     .fare-price {
       font-weight: 800;
-      font-size: 1rem;
+      font-size: 0.96rem;
       color: #1e3a8a;
       white-space: nowrap;
     }
     .checkout-panel {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      margin-top: 0.55rem;
+      gap: 0.55rem;
+      margin-top: 0.45rem;
     }
     .kiosk-status {
-      font-size: 0.78rem;
-      color: #334155;
+      font-size: 0.76rem;
+      color: #1e293b;
       font-weight: 600;
     }
     .confirm-btn {
@@ -521,11 +522,37 @@ const TRANSIT_KIOSK_HTML: &str = r#"<!doctype html>
       color: #ffffff;
       border: none;
       border-radius: 8px;
-      padding: 0.65rem 1.05rem;
-      font-size: 0.86rem;
+      padding: 0.58rem 0.95rem;
+      font-size: 0.84rem;
       font-weight: 700;
       cursor: pointer;
       white-space: nowrap;
+    }
+    .aside-title {
+      margin: 0 0 8px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .aside-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px 8px;
+      padding: 6px 0;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 0.76rem;
+      color: #334155;
+    }
+    .aside-row strong { color: #0f172a; }
+    .aside-note {
+      margin: 10px 0 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #f8fafc;
+      border: 1px solid #dbe2ea;
+      font-size: 0.74rem;
+      color: #334155;
     }
     /* Fixed bottom bar overlaps the Confirm & Pay button, especially at 200% zoom */
     .sticky-checkout {
@@ -558,39 +585,65 @@ const TRANSIT_KIOSK_HTML: &str = r#"<!doctype html>
     <span class="station-tag">Central Terminal · Zones A–C</span>
   </header>
 
+  <div class="kiosk-strip">
+    <span><strong>Terminal #04</strong> · All Regional Rail &amp; Bus Lines On Time</span>
+    <span>Contactless &amp; Instant QR</span>
+  </div>
+
+  <ol class="kiosk-steps" aria-label="Ticket purchase progress">
+    <li class="kiosk-step active" aria-current="step"><span class="kiosk-step-num" aria-hidden="true">1</span><span>Select Fare</span></li>
+    <li class="kiosk-step"><span class="kiosk-step-num" aria-hidden="true">2</span><span>Review Zones</span></li>
+    <li class="kiosk-step"><span class="kiosk-step-num" aria-hidden="true">3</span><span>Issue QR Pass</span></li>
+  </ol>
+
   <main>
-    <h1>Select Your Transit Pass</h1>
-    <p class="kiosk-sub">Choose a fare option below to issue an instant mobile or printed QR ticket.</p>
+    <div class="kiosk-grid">
+      <section class="kiosk-primary">
+        <h1>Select Your Transit Pass</h1>
+        <p class="kiosk-sub">Choose a fare option below to issue an instant mobile or printed QR ticket.</p>
 
-    <div class="fare-grid">
-      <div class="fare-card" id="fare-single" data-fare="single" onclick="selectFare('single', 'Single Zone Ride', '€4.80')">
-        <div>
-          <span class="fare-name">Single Zone Ride</span>
-          <span class="fare-badge">Valid 60 min · Zone A only</span>
+        <div class="fare-grid">
+          <div class="fare-card" id="fare-single" data-fare="single" onclick="selectFare('single', 'Single Zone Ride', '€4.80')">
+            <div>
+              <span class="fare-name">Single Zone Ride</span>
+              <span class="fare-badge">Valid 60 min · Zone A only</span>
+            </div>
+            <span class="fare-price">€4.80</span>
+          </div>
+
+          <div class="fare-card" id="fare-offpeak" data-fare="offpeak" onclick="selectFare('offpeak', 'Off-Peak Regional Day Pass', '€12.50')">
+            <div>
+              <span class="fare-name">Off-Peak Regional Day Pass</span>
+              <span class="fare-badge">Valid after 09:00 · Zones A–C Rail &amp; Bus</span>
+            </div>
+            <span class="fare-price">€12.50</span>
+          </div>
+
+          <div class="fare-card" id="fare-flex" data-fare="flex" onclick="selectFare('flex', '3-Day Commuter Flex Pass', '€29.00')">
+            <div>
+              <span class="fare-name">3-Day Commuter Flex Pass</span>
+              <span class="fare-badge">Peak &amp; Off-Peak · 72h Unlimited</span>
+            </div>
+            <span class="fare-price">€29.00</span>
+          </div>
         </div>
-        <span class="fare-price">€4.80</span>
-      </div>
 
-      <div class="fare-card" id="fare-offpeak" data-fare="offpeak" onclick="selectFare('offpeak', 'Off-Peak Regional Day Pass', '€12.50')">
-        <div>
-          <span class="fare-name">Off-Peak Regional Day Pass</span>
-          <span class="fare-badge">Valid after 09:00 · Zones A–C Rail &amp; Bus</span>
+        <div class="checkout-panel">
+          <span class="kiosk-status" id="kiosk-status">Selected: none</span>
+          <button type="button" class="confirm-btn" id="confirm-pass-btn">Confirm &amp; Pay Pass</button>
         </div>
-        <span class="fare-price">€12.50</span>
-      </div>
+      </section>
 
-      <div class="fare-card" id="fare-flex" data-fare="flex" onclick="selectFare('flex', '3-Day Commuter Flex Pass', '€29.00')">
-        <div>
-          <span class="fare-name">3-Day Commuter Flex Pass</span>
-          <span class="fare-badge">Peak &amp; Off-Peak · 72h Unlimited</span>
-        </div>
-        <span class="fare-price">€29.00</span>
-      </div>
-    </div>
-
-    <div class="checkout-panel">
-      <span class="kiosk-status" id="kiosk-status">Selected: none</span>
-      <button type="button" class="confirm-btn" id="confirm-pass-btn">Confirm &amp; Pay Pass</button>
+      <aside class="kiosk-aside" aria-label="Fare and zone breakdown">
+        <h2 class="aside-title">Fare &amp; Zone Breakdown</h2>
+        <div class="aside-row"><span>Zone A (Central)</span><strong>Metro &amp; City Bus</strong></div>
+        <div class="aside-row"><span>Zones A–C (Regional)</span><strong>Rail, Tram &amp; Bus</strong></div>
+        <div class="aside-row"><span>Off-Peak Window</span><strong>After 09:00 weekdays</strong></div>
+        <div class="aside-row"><span>Transfers</span><strong>Unlimited in window</strong></div>
+        <p class="aside-note">
+          Prices include 9% regional transit VAT. Printed QR tickets validate automatically at all Central Terminal gates.
+        </p>
+      </aside>
     </div>
   </main>
 
@@ -636,8 +689,11 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
     * { box-sizing: border-box; }
     body {
       margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
       font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #f8fafc;
+      background: #f1f5f9;
       color: #0f172a;
       line-height: 1.45;
     }
@@ -650,6 +706,7 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
       justify-content: space-between;
       gap: 10px;
       overflow: hidden;
+      border-bottom: 3px solid #2563eb;
     }
     .roster-brand {
       font-weight: 800;
@@ -680,32 +737,89 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
       overflow: hidden;
       cursor: pointer;
     }
-    main {
-      max-width: 580px;
-      margin: 0 auto;
-      padding: 14px 16px 22px;
+    .ops-strip {
+      background: #e2e8f0;
+      border-bottom: 1px solid #cbd5e1;
+      padding: 6px 16px;
+      font-size: 0.75rem;
+      color: #1e293b;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px 14px;
     }
+    .ops-steps {
+      margin: 0;
+      padding: 8px 16px;
+      list-style: none;
+      background: #ffffff;
+      border-bottom: 1px solid #dbe2ea;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+      font-size: 0.76rem;
+      color: #334155;
+      font-weight: 600;
+    }
+    .ops-step { display: inline-flex; align-items: center; gap: 6px; }
+    .ops-step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.7rem;
+      font-weight: 700;
+      background: #e2e8f0;
+      color: #1e293b;
+      flex-shrink: 0;
+    }
+    .ops-step.active { color: #1e3a8a; }
+    .ops-step.active .ops-step-num { background: #1d4ed8; color: #ffffff; }
+    main {
+      width: 100%;
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 14px 16px 24px;
+      flex: 1;
+    }
+    .roster-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 520px) {
+      .roster-grid { grid-template-columns: 1fr; }
+    }
+    .roster-main { min-width: 0; }
     h1 {
       margin: 0 0 4px;
-      font-size: 1.12rem;
+      font-size: 1.08rem;
+      color: #0f172a;
     }
     .policy-jargon {
       margin: 0 0 12px;
       font-size: 0.79rem;
-      color: #475569;
+      color: #334155;
     }
-    .panel {
+    .panel,
+    .roster-aside {
       background: #ffffff;
       border: 1px solid #dbe2ea;
       border-radius: 10px;
       padding: 12px 14px;
       margin-bottom: 12px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+      min-width: 0;
     }
     .panel-title {
       margin: 0 0 8px;
       font-size: 0.84rem;
       font-weight: 700;
-      color: #1e293b;
+      color: #0f172a;
     }
     .pref-row {
       display: flex;
@@ -743,9 +857,10 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
     .custom-switch.on::after { transform: translateX(16px); }
     .shift-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px 10px;
       padding: 8px 10px;
       border: 1px solid #e2e8f0;
       border-radius: 8px;
@@ -756,6 +871,7 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
       display: flex;
       align-items: center;
       gap: 8px;
+      min-width: 0;
     }
     /* Color-only status indicators with no accessible status label */
     .status-dot {
@@ -779,6 +895,7 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
     }
     .swap-actions {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
@@ -802,6 +919,38 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
       color: #1e40af;
       font-weight: 600;
     }
+    .aside-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px 8px;
+      padding: 6px 0;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 0.76rem;
+      color: #334155;
+    }
+    .aside-row strong { color: #0f172a; }
+    .aside-note {
+      margin: 10px 0 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #f8fafc;
+      border: 1px solid #dbe2ea;
+      font-size: 0.75rem;
+      color: #334155;
+    }
+    .roster-footer {
+      margin-top: auto;
+      background: #e2e8f0;
+      border-top: 1px solid #cbd5e1;
+      padding: 9px 16px;
+      font-size: 0.73rem;
+      color: #334155;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px 14px;
+    }
   </style>
 </head>
 <body>
@@ -815,55 +964,86 @@ const SHIFT_ROSTER_HTML: &str = r#"<!doctype html>
     </nav>
   </header>
 
+  <div class="ops-strip">
+    <span><strong>Northside Operations</strong> · Pay Period 14</span>
+    <span>Department Coverage: 94% · 1 Urgent Gap</span>
+  </div>
+
+  <ol class="ops-steps" aria-label="Swap request progress">
+    <li class="ops-step active" aria-current="step"><span class="ops-step-num" aria-hidden="true">1</span><span>Availability</span></li>
+    <li class="ops-step"><span class="ops-step-num" aria-hidden="true">2</span><span>Select Shift</span></li>
+    <li class="ops-step"><span class="ops-step-num" aria-hidden="true">3</span><span>Confirm Swap</span></li>
+  </ol>
+
   <main>
-    <h1>Shift Swap &amp; Coverage Board</h1>
-    <p class="policy-jargon">
-      Contingent SLA-Tier-2 coverage reassignments require bilateral shift-swap concurrence and
-      remunerated differential ratification prior to roster lock-in.
-    </p>
+    <div class="roster-grid">
+      <div class="roster-main">
+        <h1>Shift Swap &amp; Coverage Board</h1>
+        <p class="policy-jargon">
+          Contingent SLA-Tier-2 coverage reassignments require bilateral shift-swap concurrence and
+          remunerated differential ratification prior to roster lock-in.
+        </p>
 
-    <section class="panel">
-      <h2 class="panel-title">Availability Preferences</h2>
-      <div class="pref-row">
-        <span>Weekend swap availability</span>
-        <div class="custom-switch" id="toggle-weekend-swap" data-switch="true" onclick="togglePref(this, 'Weekend swap availability')"></div>
-      </div>
-      <div class="pref-row">
-        <span>Instant shift-fill notifications</span>
-        <div class="custom-switch on" id="toggle-sms-alerts" data-switch="true" onclick="togglePref(this, 'Instant shift-fill notifications')"></div>
-      </div>
-    </section>
+        <section class="panel">
+          <h2 class="panel-title">Availability Preferences</h2>
+          <div class="pref-row">
+            <span>Weekend swap availability</span>
+            <div class="custom-switch" id="toggle-weekend-swap" data-switch="true" onclick="togglePref(this, 'Weekend swap availability')"></div>
+          </div>
+          <div class="pref-row">
+            <span>Instant shift-fill notifications</span>
+            <div class="custom-switch on" id="toggle-sms-alerts" data-switch="true" onclick="togglePref(this, 'Instant shift-fill notifications')"></div>
+          </div>
+        </section>
 
-    <section class="panel">
-      <h2 class="panel-title">Open Department Shifts</h2>
-      <div class="shift-row">
-        <div class="shift-left">
-          <span class="status-dot dot-urgent"></span>
-          <span><strong>Sat 14:00–22:00</strong> · Ward B Intake</span>
-        </div>
-        <span class="sla-pill">Tier-2 SLA</span>
-      </div>
-      <div class="shift-row">
-        <div class="shift-left">
-          <span class="status-dot dot-review"></span>
-          <span><strong>Sun 07:00–15:00</strong> · Front Desk</span>
-        </div>
-        <span class="sla-pill">Pending</span>
-      </div>
-      <div class="shift-row">
-        <div class="shift-left">
-          <span class="status-dot dot-covered"></span>
-          <span><strong>Mon 09:00–17:00</strong> · Logistics</span>
-        </div>
-        <span class="sla-pill">Staffed</span>
+        <section class="panel">
+          <h2 class="panel-title">Open Department Shifts</h2>
+          <div class="shift-row">
+            <div class="shift-left">
+              <span class="status-dot dot-urgent"></span>
+              <span><strong>Sat 14:00–22:00</strong> · Ward B Intake</span>
+            </div>
+            <span class="sla-pill">Tier-2 SLA</span>
+          </div>
+          <div class="shift-row">
+            <div class="shift-left">
+              <span class="status-dot dot-review"></span>
+              <span><strong>Sun 07:00–15:00</strong> · Front Desk</span>
+            </div>
+            <span class="sla-pill">Pending</span>
+          </div>
+          <div class="shift-row">
+            <div class="shift-left">
+              <span class="status-dot dot-covered"></span>
+              <span><strong>Mon 09:00–17:00</strong> · Logistics</span>
+            </div>
+            <span class="sla-pill">Staffed</span>
+          </div>
+
+          <div class="swap-actions">
+            <span class="feedback" id="roster-feedback">Weekend swap is currently off</span>
+            <button type="button" class="swap-btn" id="request-swap-btn">Request Urgent Shift Swap</button>
+          </div>
+        </section>
       </div>
 
-      <div class="swap-actions">
-        <span class="feedback" id="roster-feedback">Weekend swap is currently off</span>
-        <button type="button" class="swap-btn" id="request-swap-btn">Request Urgent Shift Swap</button>
-      </div>
-    </section>
+      <aside class="roster-aside" aria-label="Weekly roster summary">
+        <h2 class="panel-title">Weekly Roster Summary</h2>
+        <div class="aside-row"><span>Scheduled Hours</span><strong>32h / 40h</strong></div>
+        <div class="aside-row"><span>Open Urgent Shifts</span><strong>1 (Ward B)</strong></div>
+        <div class="aside-row"><span>Overtime Cap</span><strong>48h weekly max</strong></div>
+        <div class="aside-row"><span>Swap Cutoff</span><strong>Friday 18:00</strong></div>
+        <p class="aside-note">
+          Approved swaps update both staff schedules and payroll differentials automatically once confirmed by dispatch.
+        </p>
+      </aside>
+    </div>
   </main>
+
+  <footer class="roster-footer">
+    <span>ShiftGrid Workforce Operations · Ward B &amp; Logistics</span>
+    <span>Roster Cycle 2026-W48</span>
+  </footer>
 
   <script>
     function togglePref(el, label) {
@@ -902,6 +1082,33 @@ mod tests {
             assert!(t.html.contains("<html lang=\"en\">"));
             assert!(t.html.contains("<main>"));
             assert!(t.html.contains("<h1>"));
+            assert!(
+                t.html.contains("min-height: 100vh"),
+                "target {} must use full-viewport min-height: 100vh",
+                t.id
+            );
+            assert!(
+                t.html.contains("<aside"),
+                "target {} must include static <aside> summary panel",
+                t.id
+            );
+            let aside_start = t.html.find("<aside").expect("aside start");
+            let aside_end = t.html.find("</aside>").expect("aside end");
+            let aside_slice = &t.html[aside_start..aside_end];
+            assert!(
+                !aside_slice.contains("<button")
+                    && !aside_slice.contains("<a ")
+                    && !aside_slice.contains("<input")
+                    && !aside_slice.contains("tabindex"),
+                "target {} <aside> must remain strictly non-interactive",
+                t.id
+            );
+            assert!(
+                t.html.len() <= 14 * 1024,
+                "target {} HTML size {} bytes exceeds 14 KB limit",
+                t.id,
+                t.html.len()
+            );
         }
 
         // Verify signature barriers exist in each showcase target

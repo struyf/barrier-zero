@@ -471,6 +471,15 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       expect(barrierPill.textContent?.trim()).toBe('9 hidden barriers');
       expect(barrierPill.classList.contains('warn')).toBe(true);
 
+      // Both Before and After stage headers use matching two-row .stage-card-header layout with viewport dimensions in Row 1
+      const beforeHeader = root.querySelector('[data-stage-header="before"]')!;
+      const afterHeader = root.querySelector('[data-stage-header="after"]')!;
+      expect(beforeHeader.classList.contains('stage-card-header')).toBe(true);
+      expect(afterHeader.classList.contains('stage-card-header')).toBe(true);
+      expect(beforeHeader.querySelectorAll('.stage-header-row')).toHaveLength(2);
+      expect(afterHeader.querySelectorAll('.stage-header-row')).toHaveLength(2);
+      expect(root.querySelector('#stage-viewport-size-before')?.textContent?.trim()).toBe('1024×430');
+
       // Side-by-side Before and After iframes appear before the 3-tab bottom drawer,
       // and live caption slot sits right above the split stage
       const main = root.querySelector('main.studio-main')!;

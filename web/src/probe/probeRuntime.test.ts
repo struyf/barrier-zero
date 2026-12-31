@@ -572,7 +572,7 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(baseline.defects.filter((d) => d.kind === 'occluded_control')).toHaveLength(0);
     expect(baseline.defects.filter((d) => d.kind === 'low_contrast')).toHaveLength(0);
 
-    // 1. Activate blind_curtain via postMessage (active_node_id is null -> centered callout + dark backdrop)
+    // 1. Activate blind_curtain via postMessage (active_node_id is null -> dark backdrop + single crisp HUD box, no duplicate callout)
     win.dispatchEvent(
       new dom.window.MessageEvent('message', {
         data: {
@@ -587,10 +587,13 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(overlayRoot).not.toBeNull();
     expect(overlayRoot?.style.pointerEvents).toBe('none');
     expect(overlayRoot?.querySelector('[data-bz-overlay="blind-backdrop"]')).not.toBeNull();
-    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-callout"]')?.textContent).toContain(
-      'Screen Reader Curtain · Press Tab or click Simulate & Fix'
+    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-callout"]')).toBeNull();
+    expect(overlayRoot?.querySelectorAll('[data-bz-overlay="blind-speech-box"]')).toHaveLength(1);
+    const idleSpeechText = overlayRoot?.querySelector('[data-bz-overlay="blind-speech-text"]')?.textContent;
+    expect(idleSpeechText).toBe(
+      'Screen Reader Curtain active — navigating strictly via keyboard focus and spoken ARIA labels'
     );
-    expect(overlayRoot?.querySelector('[data-bz-overlay="blind-speech-box"]')).not.toBeNull();
+    expect(idleSpeechText).not.toContain('press Tab or click Simulate & Fix');
 
     // Probe measurements MUST remain identical (no overlay leakage into nodes, defects, or copy sample)
     const snapCurtainIdle = probe.runProbe();
@@ -655,6 +658,75 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
       })
     );
     expect(overlayRoot?.children.length).toBe(0);
+
+    probe.destroy();
+  });
+
+  it('scopes defect overlay boxes to the active modal when open while keeping snapshot.defects counting unchanged', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <header>
+        <button id="bg-small-btn" type="button" style="background:#1d4ed8;color:#ffffff;">Help</button>
+        <button id="bg-clipped-btn" type="button" style="background:#1d4ed8;color:#ffffff;white-space:nowrap;overflow:hidden;">Overflowing Submit Action</button>
+      </header>
+      <div id="help-modal" role="dialog" aria-modal="true" data-focus-trap="true" class="modal-backdrop open" style="position:fixed;inset:0;z-index:90;background:rgba(0,0,0,0.6);">
+        <div class="modal-panel" style="background:#ffffff;color:#0f172a;">
+          <button id="modal-close-icon" type="button" style="background:#f8fafc;color:#334155;"></button>
+          <button id="modal-validate" type="button" style="background:#1d4ed8;color:#ffffff;">Validate Token</button>
+        </div>
+      </div>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 360, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 600, configurable: true });
+
+    const bgSmall = doc.getElementById('bg-small-btn')!;
+    const bgClipped = doc.getElementById('bg-clipped-btn')!;
+    const modal = doc.getElementById('help-modal')!;
+    const modalClose = doc.getElementById('modal-close-icon')!;
+    const modalValidate = doc.getElementById('modal-validate')!;
+
+    mockRect(bgSmall, { left: 10, top: 10, width: 30, height: 30 }); // background <44px
+    mockRect(bgClipped, { left: 260, top: 10, width: 160, height: 48 }); // background CLIPPED
+    mockRect(modal, { left: 0, top: 0, width: 360, height: 600 });
+    mockRect(modalClose, { left: 300, top: 120, width: 30, height: 30 }); // inside modal: unlabeled + <44px
+    mockRect(modalValidate, { left: 40, top: 240, width: 280, height: 48 });
+
+    const probe = createProbeInWindow(win, doc, { showOverlays: true, viewportMode: 'mobile_360' });
+    const snapOpen = probe.runProbe();
+
+    const bgSmallId = bgSmall.getAttribute('data-bz-id')!;
+    const bgClippedId = bgClipped.getAttribute('data-bz-id')!;
+    const modalId = modal.getAttribute('data-bz-id')!;
+    const modalCloseId = modalClose.getAttribute('data-bz-id')!;
+
+    // Underlying snapshot.defects counting STILL includes background defects + modal defects
+    expect(snapOpen.defects.some((d) => d.node_id === bgSmallId && d.kind === 'small_touch_target')).toBe(true);
+    expect(snapOpen.defects.some((d) => d.node_id === bgClippedId && d.kind === 'clipped_content')).toBe(true);
+    expect(snapOpen.defects.some((d) => d.node_id === modalId && d.kind === 'focus_trap')).toBe(true);
+    expect(snapOpen.defects.some((d) => d.node_id === modalCloseId && d.kind === 'unlabeled_control')).toBe(true);
+
+    // Visual defect overlay boxes MUST be scoped strictly to the open modal and its descendants
+    const overlayRoot = doc.getElementById('bz-overlay-root')!;
+    const openDefectTargets = Array.from(
+      overlayRoot.querySelectorAll('[data-bz-overlay="defect-box"]')
+    ).map((el) => el.getAttribute('data-target-node-id'));
+
+    expect(openDefectTargets).toContain(modalId);
+    expect(openDefectTargets).toContain(modalCloseId);
+    expect(openDefectTargets).not.toContain(bgSmallId);
+    expect(openDefectTargets).not.toContain(bgClippedId);
+
+    // Once modal closes, background defect overlays render normally again
+    modal.style.display = 'none';
+    probe.runProbe();
+    const closedDefectTargets = Array.from(
+      overlayRoot.querySelectorAll('[data-bz-overlay="defect-box"]')
+    ).map((el) => el.getAttribute('data-target-node-id'));
+    expect(closedDefectTargets).toContain(bgSmallId);
+    expect(closedDefectTargets).toContain(bgClippedId);
 
     probe.destroy();
   });

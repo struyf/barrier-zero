@@ -1122,11 +1122,7 @@
           '[data-bz-overlay="ripple"]{position:fixed;border-radius:999px;border:2px solid #38bdf8;pointer-events:none;z-index:5;transform:translate(-50%,-50%) scale(0.4);opacity:0.95;animation:bzRipple 520ms ease-out forwards;}' +
           '[data-bz-overlay="blind-backdrop"]{position:fixed;inset:0;background:rgba(6,6,10,0.94);pointer-events:none;z-index:1;}' +
           '[data-bz-overlay="blind-spotlight"]{position:fixed;border-radius:8px;border:2.5px solid #fafafa;background:transparent;box-shadow:0 0 0 9999px rgba(6,6,10,0.92),0 0 0 4px rgba(250,250,250,0.22),0 0 28px rgba(250,250,250,0.42);transition:left 200ms cubic-bezier(.22,1,.36,1),top 200ms cubic-bezier(.22,1,.36,1),width 200ms cubic-bezier(.22,1,.36,1),height 200ms cubic-bezier(.22,1,.36,1);pointer-events:none;box-sizing:border-box;z-index:1;}' +
-          '[data-bz-overlay="blind-callout"]{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(360px,calc(100% - 36px));padding:18px 20px;border-radius:12px;background:rgba(17,17,20,0.96);border:1px solid rgba(255,255,255,0.22);color:#fafafa;text-align:center;box-shadow:0 18px 46px rgba(0,0,0,0.75);pointer-events:none;z-index:3;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
-          '[data-bz-overlay="blind-callout-eyebrow"]{font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.08em;text-transform:uppercase;color:#a1a1aa;margin-bottom:6px;}' +
-          '[data-bz-overlay="blind-callout-title"]{font:700 14px/1.35 Inter,system-ui,-apple-system,sans-serif;color:#fafafa;margin:0 0 6px;}' +
-          '[data-bz-overlay="blind-callout-sub"]{font:500 12px/1.45 Inter,system-ui,-apple-system,sans-serif;color:#a1a1aa;margin:0;}' +
-          '[data-bz-overlay="blind-speech-box"]{position:fixed;top:12px;left:12px;max-width:min(440px,calc(100% - 116px));padding:11px 14px;border-radius:10px;background:#09090b;border:1.5px solid rgba(250,250,250,0.34);color:#fafafa;box-shadow:0 14px 36px rgba(0,0,0,0.78);pointer-events:none;z-index:6;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
+          '[data-bz-overlay="blind-speech-box"]{position:fixed;top:12px;left:12px;max-width:min(450px,calc(100% - 116px));padding:11px 14px;border-radius:10px;background:#09090b;border:1.5px solid rgba(250,250,250,0.34);color:#fafafa;box-shadow:0 14px 36px rgba(0,0,0,0.78);pointer-events:none;z-index:6;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
           '[data-bz-overlay="blind-speech-box"][data-unlabeled="true"]{border-color:rgba(244,63,94,0.88);box-shadow:0 14px 36px rgba(244,63,94,0.24);}' +
           '[data-bz-overlay="blind-speech-head"]{display:flex;align-items:center;gap:8px;margin-bottom:4px;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.06em;text-transform:uppercase;color:#a1a1aa;}' +
           '[data-bz-overlay="blind-speech-alert"]{padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.22);border:1px solid rgba(244,63,94,0.65);color:#fecdd3;font-size:9px;}' +
@@ -1177,7 +1173,7 @@
     function formatScreenReaderAnnouncement(activeNode) {
       if (!activeNode) {
         return {
-          text: 'No element focused — press Tab or click Simulate & Fix',
+          text: 'Screen Reader Curtain active — navigating strictly via keyboard focus and spoken ARIA labels',
           unlabeled: false,
         };
       }
@@ -1255,9 +1251,20 @@
         nodeMap.set(snapshot.nodes[i].node_id, snapshot.nodes[i]);
       }
 
+      const activeModal = findActiveModal();
+      const isNodeInActiveModalScope = function (nodeId) {
+        if (!activeModal) return true;
+        if (!nodeId) return false;
+        const liveEl = doc.querySelector(
+          '[data-bz-id="' + String(nodeId).replace(/"/g, '\\"') + '"]'
+        );
+        if (!liveEl) return false;
+        return liveEl === activeModal || activeModal.contains(liveEl);
+      };
+
       const activeNode = snapshot.active_node_id ? nodeMap.get(snapshot.active_node_id) : null;
 
-      // Empathy Lens: Maya (blind_curtain)
+      // Empathy Lens: Maya (blind_curtain) — single crisp HUD box (no duplicate callout card)
       if (empathyLensMode === 'blind_curtain') {
         if (activeNode && activeNode.rect.width > 0 && activeNode.rect.height > 0) {
           if (!blindSpotlight) {
@@ -1277,37 +1284,19 @@
           const backdrop = doc.createElement('div');
           backdrop.setAttribute('data-bz-overlay', 'blind-backdrop');
           root.appendChild(backdrop);
-
-          if (!activeNode) {
-            const callout = doc.createElement('div');
-            callout.setAttribute('data-bz-overlay', 'blind-callout');
-            const eyebrow = doc.createElement('div');
-            eyebrow.setAttribute('data-bz-overlay', 'blind-callout-eyebrow');
-            eyebrow.textContent = 'Maya · Blind / Screen Reader Lens';
-            const title = doc.createElement('div');
-            title.setAttribute('data-bz-overlay', 'blind-callout-title');
-            title.textContent = 'Screen Reader Curtain · Press Tab or click Simulate & Fix';
-            const sub = doc.createElement('p');
-            sub.setAttribute('data-bz-overlay', 'blind-callout-sub');
-            sub.textContent =
-              'Visual layout is hidden — only keyboard focus and spoken ARIA labels are perceivable.';
-            callout.appendChild(eyebrow);
-            callout.appendChild(title);
-            callout.appendChild(sub);
-            root.appendChild(callout);
-          }
         }
 
         const speech = formatScreenReaderAnnouncement(activeNode);
         const speechBox = doc.createElement('div');
         speechBox.setAttribute('data-bz-overlay', 'blind-speech-box');
+        speechBox.setAttribute('data-state', activeNode ? 'focused' : 'idle');
         if (speech.unlabeled) {
           speechBox.setAttribute('data-unlabeled', 'true');
         }
         const speechHead = doc.createElement('div');
         speechHead.setAttribute('data-bz-overlay', 'blind-speech-head');
         const headLabel = doc.createElement('span');
-        headLabel.textContent = 'Live Screen Reader';
+        headLabel.textContent = 'Live Screen Reader · Maya';
         speechHead.appendChild(headLabel);
         if (speech.unlabeled) {
           const alertBadge = doc.createElement('span');
@@ -1332,6 +1321,7 @@
 
         for (let i = 0; i < snapshot.nodes.length; i += 1) {
           const node = snapshot.nodes[i];
+          if (!isNodeInActiveModalScope(node.node_id)) continue;
           const isClipped = Boolean(node.clipped_x || node.clipped_y);
           const isJargon = isBureaucraticJargonNode(node);
           if (!isClipped && !isJargon) continue;
@@ -1365,11 +1355,12 @@
         return;
       }
 
-      // Defect outlines (group by node_id so badges don't stack messily)
+      // Defect outlines (group by node_id so badges don't stack messily; scoped to active modal when open)
       const defectsByNode = new Map();
       for (let i = 0; i < snapshot.defects.length; i += 1) {
         const d = snapshot.defects[i];
         if (!d.node_id) continue;
+        if (!isNodeInActiveModalScope(d.node_id)) continue;
         if (!defectsByNode.has(d.node_id)) {
           defectsByNode.set(d.node_id, []);
         }
@@ -1381,6 +1372,7 @@
         if (!node || node.rect.width <= 0 || node.rect.height <= 0) return;
         const box = doc.createElement('div');
         box.setAttribute('data-bz-overlay', 'defect-box');
+        box.setAttribute('data-target-node-id', nodeId);
         const hasSevere = list.some(function (d) {
           return d.severity === 'critical' || d.severity === 'high';
         });

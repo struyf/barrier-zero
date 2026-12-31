@@ -1091,6 +1091,9 @@ export class StudioApp {
       verification.afterDefects
     );
     this.syncTtsTranscripts();
+    if (afterSnap) {
+      this.renderStageTelemetry('after', afterSnap);
+    }
     this.renderTtsPanel();
     this.renderRemediationPanel();
     this.renderInspector();
@@ -2254,12 +2257,15 @@ export class StudioApp {
 
     return `
       <article class="stage-card ${slot}-card" data-stage-card="${slot}">
-        <div class="stage-header">
-          <div class="stage-title-row">
-            <span class="slot-badge ${slot}">${escapeHtml(heading)}</span>
-            <span class="stage-subtitle" id="stage-subtitle-${slot}"></span>
+        <div class="stage-header stage-card-header" data-stage-header="${slot}">
+          <div class="stage-header-row stage-header-row-top">
+            <div class="stage-title-row">
+              <span class="slot-badge ${slot}">${escapeHtml(heading)}</span>
+              <span class="stage-subtitle" id="stage-subtitle-${slot}"></span>
+            </div>
+            <span class="metric-pill stage-viewport-pill" id="stage-viewport-size-${slot}">—</span>
           </div>
-          <div class="stage-header-right">
+          <div class="stage-header-row stage-header-row-bottom">
             ${empathyLensBtnHtml}
             <div class="stage-meta-pills" id="meta-${slot}">
               ${initialMetaHtml}
@@ -2526,6 +2532,10 @@ export class StudioApp {
   private renderStageTelemetry(slot: StageSlot, snap: ProbeSnapshot): void {
     const metaEl = this.mustQuery<HTMLElement>(`#meta-${slot}`);
     const select = this.mustQuery<HTMLSelectElement>(`#node-select-${slot}`);
+    const vpEl = this.root.querySelector<HTMLElement>(`#stage-viewport-size-${slot}`);
+    if (vpEl) {
+      vpEl.textContent = `${snap.viewport_width}×${snap.viewport_height}`;
+    }
 
     if (slot === 'after' && (this.afterIsPlaceholder || isAwaitingRemediationSnapshot(snap))) {
       this.afterIsPlaceholder = true;
@@ -2565,6 +2575,14 @@ export class StudioApp {
       `;
     } else {
       const defectClass = totalDefects === 0 ? 'clean' : critCount > 0 ? 'critical' : 'warn';
+      const verification = this.remediationState.verification;
+      const verdictPill = verification
+        ? verification.resolved
+          ? `<span class="metric-pill clean" data-after-verdict-pill="resolved">Verified Pass ✓</span>`
+          : `<span class="metric-pill warn" data-after-verdict-pill="partial">Partial Fix</span>`
+        : this.remediationState.result
+          ? `<span class="metric-pill focus" data-after-verdict-pill="patched">Patched · ${escapeHtml(this.remediationState.result.model_used)}</span>`
+          : '';
       const trapPill = snap.modal_trap_detected
         ? `<span class="metric-pill critical">FOCUS TRAP</span>`
         : '';
@@ -2573,8 +2591,8 @@ export class StudioApp {
         : `<span class="metric-pill">Focus: none</span>`;
 
       metaEl.innerHTML = `
-        <span class="metric-pill">${snap.viewport_width}×${snap.viewport_height}</span>
         <span class="metric-pill ${defectClass}">${totalDefects} ${totalDefects === 1 ? 'defect' : 'defects'}</span>
+        ${verdictPill}
         ${trapPill}
         ${focusPill}
       `;

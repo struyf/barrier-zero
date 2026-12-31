@@ -774,9 +774,14 @@ fn tokenize_html(html: &str) -> Vec<HtmlToken> {
         }
 
         // Plain text until the next '<'
-        let next_lt = html[i + 1..]
+        let step = html[i..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(1);
+        let next_lt = html[i + step..]
             .find('<')
-            .map(|p| i + 1 + p)
+            .map(|p| i + step + p)
             .unwrap_or(html.len());
         tokens.push(HtmlToken::Text(html[i..next_lt].to_string()));
         i = next_lt;
