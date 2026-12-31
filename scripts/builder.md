@@ -6,8 +6,8 @@ MANDATORY ENGINEERING RULES:
 3. **Late-2026 Gemini API Wire Fidelity:**
    - Use `POST /v1beta/interactions` (`gemini-helium`, optional escalation `gemini-4-neon`, and `gemini-3.8-flash-tts`) and `POST /v1beta/decisions` (`gemini-decision-2`) with header `x-goog-api-key`.
    - Do NOT reference deprecated models (`gemini-4-argon`, `gemini-2.5-*`, `gemini-2.0-*`, `gemini-1.5-*`).
-4. **Strict Security & Key Hygiene:**
+4. **Strict Security, Build & Test Hygiene:**
    - Do NOT print, log, hardcode, or bundle `GEMINI_API_KEY` or read `.env` contents into source/test files.
    - Keep Rust warning-free under `cargo clippy --all-targets -- -D warnings` and tested under `cargo test`.
-   - Keep TypeScript warning-free and buildable into `web/dist` via `npm run build` inside `web/`.
+   - In `web/`, configure Vite to build directly into `web/dist` (`outDir: 'dist'`, `emptyOutDir: true`) and ensure `npm run build` runs TypeScript type-checking (`tsc --noEmit`) + `vite build`. Any `"test"` script in `web/package.json` must exit cleanly in single-run mode (e.g. `vitest run`, not interactive watch mode).
 5. Do NOT edit `TASKS.md` checkboxes or run `git commit` yourself; the outer `scripts/run-factory.ps1` gate verifies builds, tests, and secret checks before marking the task complete.

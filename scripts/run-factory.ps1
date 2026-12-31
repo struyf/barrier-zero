@@ -22,6 +22,25 @@ function Get-ObjProp {
     return $Default
 }
 
+function Invoke-NativeCapture {
+    param([string]$WorkingDir, [string]$Exe, [string[]]$CliArgs)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    Push-Location -LiteralPath $WorkingDir
+    try {
+        $global:LASTEXITCODE = 0
+        $lines = @(& $Exe @CliArgs 2>&1 | ForEach-Object { "$_" })
+        $code  = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+        return [pscustomobject]@{
+            ExitCode = $code
+            Lines    = $lines
+        }
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 function Invoke-AgyStream {
     param([string[]]$Arguments)
     $prevEap = $ErrorActionPreference
@@ -106,8 +125,9 @@ function Invoke-AgyStream {
 function Invoke-VerificationGate {
     $failures = [System.Collections.Generic.List[string]]::new()
 
-    $tracked = @(& git -C $ProjDir ls-files --cached --others --exclude-standard)
-    foreach ($rel in $tracked) {
+    $lsRes = Invoke-NativeCapture -WorkingDir $ProjDir -Exe 'git' -CliArgs @('ls-files', '--cached', '--others', '--exclude-standard')
+    foreach ($rel in @($lsRes.Lines)) {
+        if ([string]::IsNullOrWhiteSpace($rel)) { continue }
         if ($rel -eq '.env' -or (($rel -like '.env.*') -and ($rel -ne '.env.example'))) {
             $failures.Add("SECURITY: '$rel' mag niet door Git gevolgd worden!")
             continue
@@ -122,41 +142,39 @@ function Invoke-VerificationGate {
         }
     }
 
-    Push-Location -LiteralPath $ProjDir
-    try {
-        $clippyOut = @(& cargo clippy --all-targets -- -D warnings 2>&1 | ForEach-Object { "$_" })
-        if ($LASTEXITCODE -ne 0) {
-            $tail = ($clippyOut | Select-Object -Last 35) -join "`n"
-            $failures.Add("CARGO CLIPPY FAILED:`n$tail")
-        } else {
-            $testOut = @(& cargo test 2>&1 | ForEach-Object { "$_" })
-            if ($LASTEXITCODE -ne 0) {
-                $tail = ($testOut | Select-Object -Last 35) -join "`n"
-                $failures.Add("CARGO TEST FAILED:`n$tail")
-            }
+    $clippyRes = Invoke-NativeCapture -WorkingDir $ProjDir -Exe 'cargo' -CliArgs @('clippy', '--all-targets', '--', '-D', 'warnings')
+    if ($clippyRes.ExitCode -ne 0) {
+        $tail = ($clippyRes.Lines | Select-Object -Last 40) -join "`n"
+        $failures.Add("CARGO CLIPPY FAILED:`n$tail")
+    } else {
+        $testRes = Invoke-NativeCapture -WorkingDir $ProjDir -Exe 'cargo' -CliArgs @('test')
+        if ($testRes.ExitCode -ne 0) {
+            $tail = ($testRes.Lines | Select-Object -Last 40) -join "`n"
+            $failures.Add("CARGO TEST FAILED:`n$tail")
         }
-    } finally {
-        Pop-Location
     }
 
     $webDir  = Join-Path $ProjDir 'web'
     $pkgJson = Join-Path $webDir 'package.json'
     if (Test-Path -LiteralPath $pkgJson -PathType Leaf) {
-        Push-Location -LiteralPath $webDir
+        $prevCi = $env:CI
+        $env:CI = 'true'
         try {
             $pkgObj = ([IO.File]::ReadAllText($pkgJson, [Text.Encoding]::UTF8)) | ConvertFrom-Json
-            if ($null -ne $pkgObj.PSObject.Properties['scripts'] -and $null -ne $pkgObj.scripts.PSObject.Properties['test']) {
-                $wtOut = @(& npm test -- --run 2>&1 | ForEach-Object { "$_" })
-                if ($LASTEXITCODE -ne 0) {
-                    $failures.Add("WEB TEST FAILED:`n" + (($wtOut | Select-Object -Last 30) -join "`n"))
+            $scriptsProp = Get-ObjProp $pkgObj 'scripts'
+            $testScript  = [string](Get-ObjProp $scriptsProp 'test' '')
+            if ((-not [string]::IsNullOrWhiteSpace($testScript)) -and ($testScript -notmatch 'no test specified')) {
+                $wtRes = Invoke-NativeCapture -WorkingDir $webDir -Exe 'npm' -CliArgs @('test')
+                if ($wtRes.ExitCode -ne 0) {
+                    $failures.Add("WEB TEST FAILED:`n" + (($wtRes.Lines | Select-Object -Last 35) -join "`n"))
                 }
             }
-            $wbOut = @(& npm run build 2>&1 | ForEach-Object { "$_" })
-            if ($LASTEXITCODE -ne 0) {
-                $failures.Add("WEB BUILD FAILED:`n" + (($wbOut | Select-Object -Last 30) -join "`n"))
+            $wbRes = Invoke-NativeCapture -WorkingDir $webDir -Exe 'npm' -CliArgs @('run', 'build')
+            if ($wbRes.ExitCode -ne 0) {
+                $failures.Add("WEB BUILD FAILED:`n" + (($wbRes.Lines | Select-Object -Last 35) -join "`n"))
             }
         } finally {
-            Pop-Location
+            $env:CI = $prevCi
         }
     }
 

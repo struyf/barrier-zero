@@ -28,15 +28,15 @@ if ([string]::IsNullOrWhiteSpace($apiKey)) {
 $imageUri = "${Region}-docker.pkg.dev/${ProjectId}/${RepoName}/${ServiceName}:latest"
 
 Write-Host "[DEPLOY] Docker credential helper configureren voor ${Region}-docker.pkg.dev..." -ForegroundColor Cyan
-& gcloud auth configure-docker "${Region}-docker.pkg.dev" --quiet
+& gcloud auth configure-docker "${Region}-docker.pkg.dev" --quiet | Out-Host
 
 Write-Host "[DEPLOY] Multi-stage FROM scratch container lokaal bouwen ($imageUri)..." -ForegroundColor Cyan
 Push-Location -LiteralPath $ProjDir
 try {
-    & docker build -t $imageUri .
+    & docker build -t $imageUri . | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "docker build gefaald ($LASTEXITCODE)" }
 
-    & docker push $imageUri
+    & docker push $imageUri | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "docker push gefaald ($LASTEXITCODE)" }
 } finally {
     Pop-Location
@@ -61,7 +61,7 @@ $deployArgs = @(
     '--quiet',
     "--set-env-vars=$envVars"
 )
-& gcloud @deployArgs
+& gcloud @deployArgs | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "gcloud run deploy gefaald ($LASTEXITCODE)" }
 
 $liveUrl = ((& gcloud run services describe $ServiceName --project=$ProjectId --region=$Region --format="value(status.url)") -join '').Trim()
