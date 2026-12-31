@@ -151,12 +151,51 @@ export interface StudioActionLogEntry {
   id: string;
   timestamp: string;
   slot: StageSlot;
-  action: ProbeActionType | 'PROBE' | 'VIEWPORT';
+  action: ProbeActionType | 'PROBE' | 'VIEWPORT' | 'TRIAGE';
   effect: string;
   previous_node_id: string | null;
   active_node_id: string | null;
   modal_trap_detected: boolean;
   defect_count: number;
+}
+
+export interface DecisionAnswer {
+  type: 'choice' | 'score' | 'noul' | string;
+  confidence: number;
+  noul?: number | null;
+  choice?: string | null;
+  score?: number | null;
+  probabilities: Record<string, number>;
+  legend?: Record<string, string>;
+}
+
+export interface TriageAnswers {
+  focus_escapability: DecisionAnswer;
+  visual_clipping: DecisionAnswer;
+  screen_reader_clarity: DecisionAnswer;
+  plain_language_clarity: DecisionAnswer;
+}
+
+export interface TriageRequest {
+  target_title: string;
+  user_goal: string;
+  probe: ProbeSnapshot;
+}
+
+export interface TriageResponse {
+  model: string;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  answers: TriageAnswers;
+}
+
+export interface TriageSlotState {
+  loading: boolean;
+  stale: boolean;
+  error: string | null;
+  result: TriageResponse | null;
+  evaluated_at: string | null;
 }
 
 export type HostToIframeMessage =

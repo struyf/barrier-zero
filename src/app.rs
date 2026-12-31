@@ -1,9 +1,10 @@
 use crate::{
     config::AppConfig,
     fetch_target::{fetch_and_sanitize_target, FetchTargetError, FetchTargetRequest},
-    gemini::GeminiClient,
+    gemini::{GeminiClient, GeminiError},
     rate_limit::IpRateLimiter,
     targets::{builtin_targets, TargetsResponse},
+    triage::{run_triage, TriageRequest},
 };
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, State},
@@ -65,6 +66,46 @@ fn error_response(status: StatusCode, code: &'static str, message: impl Into<Str
         }),
     )
         .into_response()
+}
+
+fn gemini_error_response(err: GeminiError) -> Response {
+    match err {
+        GeminiError::MissingApiKey => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gemini_not_configured",
+            "GEMINI_API_KEY is not configured on the server.",
+        ),
+        GeminiError::HttpStatus { status: 429, message } => error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "gemini_quota_exceeded",
+            format!("Gemini API rate limit or quota exceeded: {message}"),
+        ),
+        GeminiError::HttpStatus { status: 503, message } => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gemini_unavailable",
+            format!("Gemini API temporarily unavailable: {message}"),
+        ),
+        GeminiError::HttpStatus { status, message } => error_response(
+            StatusCode::BAD_GATEWAY,
+            "gemini_upstream_error",
+            format!("Gemini API returned HTTP {status}: {message}"),
+        ),
+        GeminiError::Transport(msg) => error_response(
+            StatusCode::BAD_GATEWAY,
+            "gemini_transport_error",
+            format!("Failed to reach Gemini API: {msg}"),
+        ),
+        GeminiError::EmptyOutput(kind) => error_response(
+            StatusCode::BAD_GATEWAY,
+            "gemini_empty_output",
+            format!("Gemini API returned empty {kind} output."),
+        ),
+        GeminiError::Decode(msg) => error_response(
+            StatusCode::BAD_GATEWAY,
+            "gemini_decode_error",
+            format!("Failed to parse Gemini API response: {msg}"),
+        ),
+    }
 }
 
 /// Extracts client IP for per-IP rate limiting, honoring `X-Forwarded-For` on Cloud Run.
@@ -151,9 +192,43 @@ async fn fetch_target_handler(
     }
 }
 
+async fn triage_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Json(payload): Json<TriageRequest>,
+) -> Response {
+    let client_ip = extract_client_ip(&headers, connect_info);
+    if !state.limiter.check_and_consume(client_ip, 1.0) {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Rate limit exceeded for this IP; please wait a moment and try again.",
+        );
+    }
+
+    if payload.probe.nodes.is_empty()
+        && payload.probe.defects.is_empty()
+        && payload.probe.visible_copy_sample.trim().is_empty()
+        && payload.probe.viewport_width <= 0.0
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_probe_snapshot",
+            "ProbeSnapshot is empty; mount and probe a target before running triage.",
+        );
+    }
+
+    match run_triage(&state.gemini, &state.config.decision_model, &payload).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => gemini_error_response(err),
+    }
+}
+
 pub fn build_api_router(state: AppState) -> Router {
     let mutation_routes = Router::new()
         .route("/api/fetch-target", post(fetch_target_handler))
+        .route("/api/triage", post(triage_handler))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES));
 
     Router::new()
@@ -270,5 +345,251 @@ mod tests {
             .unwrap();
         let resp4 = app.oneshot(req4).await.unwrap();
         assert_eq!(resp4.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn triage_endpoint_calls_gemini_decision_2_and_returns_calibrated_rubrics() {
+        use axum::{
+            extract::State as AxumState,
+            http::HeaderMap as AxumHeaders,
+            routing::post as axum_post,
+            Json as AxumJson, Router as AxumRouter,
+        };
+        use serde_json::json;
+        use tokio::sync::Mutex;
+
+        type CapturedDecision = Arc<Mutex<Option<(String, Value)>>>;
+
+        let captured: CapturedDecision = Arc::new(Mutex::new(None));
+        let mock_state = captured.clone();
+
+        let mock_app = AxumRouter::new()
+            .route(
+                "/v1beta/decisions",
+                axum_post(
+                    |AxumState(slot): AxumState<CapturedDecision>,
+                     headers: AxumHeaders,
+                     AxumJson(body): AxumJson<Value>| async move {
+                        let key = headers
+                            .get("x-goog-api-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        *slot.lock().await = Some((key, body));
+                        AxumJson(json!({
+                            "answers": {
+                                "focus_escapability": {
+                                    "type": "choice",
+                                    "choice": "trapped",
+                                    "confidence": 0.962,
+                                    "probabilities": {
+                                        "trapped": 0.962,
+                                        "escapable": 0.038
+                                    }
+                                },
+                                "visual_clipping": {
+                                    "type": "score",
+                                    "score": 1.74,
+                                    "confidence": 0.78,
+                                    "probabilities": {
+                                        "0": 0.02,
+                                        "1": 0.22,
+                                        "2": 0.76
+                                    },
+                                    "legend": {
+                                        "0": "None",
+                                        "1": "Minor",
+                                        "2": "Severe"
+                                    }
+                                },
+                                "screen_reader_clarity": {
+                                    "type": "score",
+                                    "score": 1.85,
+                                    "confidence": 0.87,
+                                    "probabilities": {
+                                        "0": 0.01,
+                                        "1": 0.13,
+                                        "2": 0.86
+                                    },
+                                    "legend": {
+                                        "0": "Clear",
+                                        "1": "Ambiguous",
+                                        "2": "Broken"
+                                    }
+                                },
+                                "plain_language_clarity": {
+                                    "type": "score",
+                                    "score": 1.62,
+                                    "confidence": 0.69,
+                                    "probabilities": {
+                                        "0": 0.05,
+                                        "1": 0.28,
+                                        "2": 0.67
+                                    },
+                                    "legend": {
+                                        "0": "Plain & clear",
+                                        "1": "Moderately complex",
+                                        "2": "Opaque jargon"
+                                    }
+                                }
+                            },
+                            "usage": {
+                                "total_tokens": 384,
+                                "total_input_tokens": 384,
+                                "total_output_tokens": 0
+                            }
+                        }))
+                    },
+                ),
+            )
+            .with_state(mock_state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let mut config = AppConfig::from_env();
+        config.gemini_base_url = format!("http://{addr}");
+        config.gemini_api_key = Some("mock-test-key-do-not-use".to_string());
+        config.decision_model = "gemini-decision-2".to_string();
+        config.rate_limit_per_min = 30;
+        let gemini = GeminiClient::new(
+            config.gemini_base_url.clone(),
+            config.gemini_api_key.clone(),
+        )
+        .expect("client");
+        let state = AppState {
+            config,
+            gemini,
+            limiter: Arc::new(IpRateLimiter::new(30)),
+        };
+
+        let app = build_api_router(state);
+        let payload = json!({
+            "target_title": "Municipal Housing & Utility Assistance Portal",
+            "user_goal": "Submit utility relief application without keyboard traps",
+            "probe": {
+                "viewport_mode": "mobile_360",
+                "viewport_width": 360,
+                "viewport_height": 480,
+                "active_node_id": "bz-4",
+                "modal_trap_detected": true,
+                "nodes": [
+                    {
+                        "node_id": "bz-4",
+                        "tag": "button",
+                        "role": "button",
+                        "accessible_name": "",
+                        "visible_text": "",
+                        "tab_index": 0,
+                        "focusable": true,
+                        "disabled": false,
+                        "rect": { "x": 310, "y": 420, "width": 88, "height": 36 },
+                        "clipped_x": true,
+                        "clipped_y": false,
+                        "occluded": false,
+                        "contrast_ratio": 2.4,
+                        "small_touch_target": true
+                    }
+                ],
+                "defects": [
+                    {
+                        "kind": "focus_trap",
+                        "severity": "critical",
+                        "node_id": "bz-4",
+                        "detail": "Modal traps focus when pressing Escape"
+                    }
+                ],
+                "visible_copy_sample": "Pursuant to Municipal Ordinance 42-B, remit attested affidavit."
+            }
+        });
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/triage")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.10")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+
+        assert_eq!(body["model"], "gemini-decision-2");
+        assert_eq!(body["input_tokens"], 384);
+        assert_eq!(body["output_tokens"], 0);
+        assert!(body["latency_ms"].is_u64());
+        assert_eq!(body["answers"]["focus_escapability"]["choice"], "trapped");
+        assert!(
+            body["answers"]["visual_clipping"]["score"]
+                .as_f64()
+                .unwrap()
+                > 1.7
+        );
+        assert!(
+            body["answers"]["screen_reader_clarity"]["score"]
+                .as_f64()
+                .unwrap()
+                > 1.8
+        );
+        assert!(
+            body["answers"]["plain_language_clarity"]["score"]
+                .as_f64()
+                .unwrap()
+                > 1.6
+        );
+
+        // Verify exact wire contract sent to mock Gemini Decisions endpoint
+        let sent = captured.lock().await.clone().expect("upstream request captured");
+        assert_eq!(sent.0, "mock-test-key-do-not-use");
+        assert_eq!(sent.1["model"], "gemini-decision-2");
+        assert!(sent.1["questions"]["focus_escapability"].is_object());
+        assert!(sent.1["questions"]["visual_clipping"].is_object());
+        assert!(sent.1["questions"]["screen_reader_clarity"].is_object());
+        assert!(sent.1["questions"]["plain_language_clarity"].is_object());
+        assert!(sent.1["input"]
+            .as_str()
+            .unwrap()
+            .contains("modal_trap_detected=true"));
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn triage_endpoint_returns_503_when_api_key_missing_and_400_on_empty_probe() {
+        let app = build_api_router(test_state(10));
+
+        // Empty probe -> 400 Bad Request
+        let empty_req = Request::builder()
+            .method("POST")
+            .uri("/api/triage")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.22")
+            .body(Body::from(
+                r#"{"target_title":"Test","user_goal":"Test","probe":{}}"#,
+            ))
+            .unwrap();
+        let empty_resp = app.clone().oneshot(empty_req).await.unwrap();
+        assert_eq!(empty_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Valid probe without GEMINI_API_KEY -> 503 Service Unavailable
+        let valid_req = Request::builder()
+            .method("POST")
+            .uri("/api/triage")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.22")
+            .body(Body::from(
+                r#"{"target_title":"Test","user_goal":"Submit","probe":{"viewport_mode":"desktop","viewport_width":1024,"viewport_height":768,"visible_copy_sample":"Submit form"}}"#,
+            ))
+            .unwrap();
+        let missing_key_resp = app.oneshot(valid_req).await.unwrap();
+        assert_eq!(missing_key_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = missing_key_resp.into_body().collect().await.unwrap().to_bytes();
+        let json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["code"], "gemini_not_configured");
     }
 }

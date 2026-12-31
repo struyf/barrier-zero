@@ -8,8 +8,10 @@ import {
   utf8ByteLength,
   validateCustomHtmlInput,
 } from '../api/targetsClient';
+import { TriageApiError, runRubricTriage } from '../api/triageClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
+import { renderTriagePanelMarkup } from './TriagePanel';
 import type {
   ActionExecutionResult,
   ActiveTargetContext,
@@ -20,6 +22,8 @@ import type {
   StageSlot,
   StudioActionLogEntry,
   TargetAppSummary,
+  TriageResponse,
+  TriageSlotState,
   ViewportMode,
 } from '../types/contracts';
 
@@ -94,6 +98,12 @@ export class StudioApp {
   };
   private fetchingUrl = false;
   private drawerOpen = false;
+  private triageSlot: StageSlot = 'before';
+  private decisionModelName = 'gemini-decision-2';
+  private triageState: Record<StageSlot, TriageSlotState> = {
+    before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
+    after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
+  };
 
   private beforeBridge!: SandboxedStageBridge;
   private afterBridge!: SandboxedStageBridge;
@@ -157,6 +167,7 @@ export class StudioApp {
     };
 
     this.clearBanner();
+    this.resetTriageState();
     this.renderTargetDock();
     this.updateStageSubtitles(found.title, 'Awaiting remediation patch');
 
@@ -185,6 +196,8 @@ export class StudioApp {
       snap.defects.length
     );
     this.renderStageTelemetry('before', snap);
+    this.markTriageStale('before');
+    this.renderTriagePanel();
     this.renderInspector();
     return snap;
   }
@@ -201,12 +214,99 @@ export class StudioApp {
       snap.defects.length
     );
     this.renderStageTelemetry('after', snap);
+    this.markTriageStale('after');
+    this.renderTriagePanel();
     this.renderInspector();
     return snap;
   }
 
   getSnapshot(slot: StageSlot): ProbeSnapshot | null {
     return slot === 'before' ? this.beforeBridge.snapshot : this.afterBridge.snapshot;
+  }
+
+  getTriageResult(slot: StageSlot): TriageResponse | null {
+    return this.triageState[slot].result;
+  }
+
+  async runTriage(slot: StageSlot): Promise<TriageResponse | null> {
+    const snap = this.getSnapshot(slot);
+    if (!snap) {
+      this.triageState[slot] = {
+        ...this.triageState[slot],
+        loading: false,
+        error: `Wait for the ${slot} stage probe to complete before running triage.`,
+      };
+      this.renderTriagePanel();
+      return null;
+    }
+
+    this.triageState[slot] = {
+      ...this.triageState[slot],
+      loading: true,
+      error: null,
+    };
+    this.renderTriagePanel();
+
+    try {
+      const stageTitle =
+        slot === 'before'
+          ? this.activeTarget.title
+          : `${this.activeTarget.title} (After Remediation)`;
+      const res = await runRubricTriage({
+        target_title: stageTitle,
+        user_goal: this.activeTarget.user_goal,
+        probe: snap,
+      });
+
+      this.decisionModelName = res.model;
+      this.triageState[slot] = {
+        loading: false,
+        stale: false,
+        error: null,
+        result: res,
+        evaluated_at: nowStamp(),
+      };
+
+      const focusLabel = res.answers.focus_escapability.choice ?? 'unknown';
+      const clipScore = (res.answers.visual_clipping.score ?? 0).toFixed(2);
+      const srScore = (res.answers.screen_reader_clarity.score ?? 0).toFixed(2);
+      const plainScore = (res.answers.plain_language_clarity.score ?? 0).toFixed(2);
+
+      this.pushLog(
+        slot,
+        'TRIAGE',
+        `${res.model} (${res.latency_ms}ms, ${res.input_tokens} in / ${res.output_tokens} out): focus=${focusLabel}, clip=${clipScore}, sr=${srScore}, plain=${plainScore}`,
+        snap.active_node_id,
+        snap.active_node_id,
+        snap.modal_trap_detected,
+        snap.defects.length
+      );
+      this.renderTriagePanel();
+      this.renderInspector();
+      this.announce(
+        `Calibrated triage completed for ${slot} stage in ${res.latency_ms} milliseconds with zero output tokens.`
+      );
+      return res;
+    } catch (err) {
+      const message =
+        err instanceof TriageApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Unable to run calibrated triage.';
+      this.triageState[slot] = {
+        ...this.triageState[slot],
+        loading: false,
+        error: message,
+      };
+      this.renderTriagePanel();
+      this.announce(`Triage failed for ${slot} stage: ${message}`);
+      return null;
+    }
+  }
+
+  async runTriageBoth(): Promise<void> {
+    await Promise.all([this.runTriage('before'), this.runTriage('after')]);
   }
 
   async setViewportMode(mode: ViewportMode): Promise<void> {
@@ -228,6 +328,7 @@ export class StudioApp {
 
     if (beforeSnap) {
       this.renderStageTelemetry('before', beforeSnap);
+      this.markTriageStale('before');
       this.pushLog(
         'before',
         'VIEWPORT',
@@ -240,7 +341,9 @@ export class StudioApp {
     }
     if (afterSnap) {
       this.renderStageTelemetry('after', afterSnap);
+      this.markTriageStale('after');
     }
+    this.renderTriagePanel();
     this.renderInspector();
     this.announce(`Viewport switched to ${mode}`);
   }
@@ -253,6 +356,8 @@ export class StudioApp {
     const bridge = slot === 'before' ? this.beforeBridge : this.afterBridge;
     const result = await bridge.executeAction(action, targetNodeId ?? null);
     this.renderStageTelemetry(slot, result.snapshot);
+    this.markTriageStale(slot);
+    this.renderTriagePanel();
     this.pushLog(
       slot,
       action,
@@ -368,6 +473,8 @@ export class StudioApp {
         <section id="pipeline-slot-top" class="pipeline-slot" aria-label="Target selector and URL/HTML loader"></section>
 
         <main class="studio-main">
+          <div id="triage-slot" class="triage-slot"></div>
+
           <section class="split-stage-grid" aria-label="Before and After live sandboxed viewports">
             ${this.renderStageCard('before', 'Before · Target App')}
             ${this.renderStageCard('after', 'After · Remediated')}
@@ -462,6 +569,7 @@ export class StudioApp {
     this.beforeBridge = new SandboxedStageBridge('before', beforeIframe, {
       onSnapshot: (slot, snap) => {
         this.renderStageTelemetry(slot, snap);
+        this.renderTriagePanel();
         this.renderInspector();
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
@@ -470,12 +578,14 @@ export class StudioApp {
     this.afterBridge = new SandboxedStageBridge('after', afterIframe, {
       onSnapshot: (slot, snap) => {
         this.renderStageTelemetry(slot, snap);
+        this.renderTriagePanel();
         this.renderInspector();
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
     });
 
     this.renderTargetDock();
+    this.renderTriagePanel();
   }
 
   private renderTargetDock(): void {
@@ -629,6 +739,7 @@ export class StudioApp {
         byte_len: res.byte_len,
         html: res.sanitized_html,
       };
+      this.resetTriageState();
       this.renderTargetDock();
       this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
       this.showBanner(
@@ -692,6 +803,7 @@ export class StudioApp {
         byte_len: validation.bytes,
         html: rawHtml,
       };
+      this.resetTriageState();
       this.renderTargetDock();
       this.updateStageSubtitles(title, 'Custom comparison or awaiting patch');
       this.closeCustomDrawer();
@@ -905,9 +1017,11 @@ export class StudioApp {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as HealthResponse;
       dot.className = data.gemini_key_configured ? 'health-dot ok' : 'health-dot warn';
+      this.decisionModelName = data.models.decision || 'gemini-decision-2';
       text.textContent = `${data.models.reasoning} · ${data.models.decision}`;
       const pill = this.mustQuery<HTMLElement>('#health-pill');
       pill.title = `v${data.version} | reasoning=${data.models.reasoning} | escalation=${data.models.escalation} | decision=${data.models.decision} | tts=${data.models.tts}`;
+      this.renderTriagePanel();
     } catch {
       dot.className = 'health-dot warn';
       text.textContent = 'Local Probe Mode';
@@ -1112,6 +1226,55 @@ export class StudioApp {
       )
       .join('');
     return `<div class="defect-list">${items}</div>`;
+  }
+
+  private resetTriageState(): void {
+    this.triageState = {
+      before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
+      after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
+    };
+    this.renderTriagePanel();
+  }
+
+  private markTriageStale(slot: StageSlot): void {
+    if (this.triageState[slot].result) {
+      this.triageState[slot] = {
+        ...this.triageState[slot],
+        stale: true,
+      };
+    }
+  }
+
+  private renderTriagePanel(): void {
+    const host = this.root.querySelector<HTMLElement>('#triage-slot');
+    if (!host) return;
+
+    host.innerHTML = renderTriagePanelMarkup({
+      activeSlot: this.triageSlot,
+      before: this.triageState.before,
+      after: this.triageState.after,
+      canRunBefore: this.beforeBridge.snapshot !== null,
+      canRunAfter: this.afterBridge.snapshot !== null,
+      modelName: this.decisionModelName,
+    });
+
+    host.querySelectorAll<HTMLButtonElement>('[data-triage-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = btn.dataset.triageSlot as StageSlot | undefined;
+        if (slot && slot !== this.triageSlot) {
+          this.triageSlot = slot;
+          this.renderTriagePanel();
+        }
+      });
+    });
+
+    host.querySelector<HTMLButtonElement>('#run-triage-active-btn')?.addEventListener('click', () => {
+      void this.runTriage(this.triageSlot);
+    });
+
+    host.querySelector<HTMLButtonElement>('#run-triage-both-btn')?.addEventListener('click', () => {
+      void this.runTriageBoth();
+    });
   }
 
   private pushLog(

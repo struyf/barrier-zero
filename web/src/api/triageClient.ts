@@ -1,0 +1,123 @@
+import type {
+  ApiErrorResponse,
+  TriageAnswers,
+  TriageRequest,
+  TriageResponse,
+} from '../types/contracts';
+
+export class TriageApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'TriageApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface ConfidenceBadge {
+  label: string;
+  tone: 'high' | 'medium' | 'low';
+  percentText: string;
+}
+
+export interface ScoreSeverityBadge {
+  label: string;
+  tone: 'clean' | 'warn' | 'critical';
+}
+
+export function clampProbability(value: number | null | undefined): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, value));
+}
+
+export function formatProbabilityPercent(prob: number | null | undefined): string {
+  const clamped = clampProbability(prob);
+  return `${(clamped * 100).toFixed(1)}%`;
+}
+
+export function classifyConfidence(confidence: number | null | undefined): ConfidenceBadge {
+  const c = clampProbability(confidence);
+  const percentText = `${Math.round(c * 100)}%`;
+  if (c >= 0.85) {
+    return { label: 'High conf', tone: 'high', percentText };
+  }
+  if (c >= 0.65) {
+    return { label: 'Med conf', tone: 'medium', percentText };
+  }
+  return { label: 'Low conf', tone: 'low', percentText };
+}
+
+export function classifyScoreSeverity(score: number | null | undefined): ScoreSeverityBadge {
+  const s = typeof score === 'number' && !Number.isNaN(score) ? score : 0;
+  if (s >= 1.35) {
+    return { label: 'Severe', tone: 'critical' };
+  }
+  if (s >= 0.6) {
+    return { label: 'Moderate', tone: 'warn' };
+  }
+  return { label: 'Clean', tone: 'clean' };
+}
+
+/**
+ * Mirrors SPEC.md escalation heuristic:
+ * Escalate from `gemini-helium` to `gemini-4-neon` when `focus_escapability == "trapped"`
+ * AND at least 2 severe rubric scores (`>= 1.5`) co-occur.
+ */
+export function shouldRecommendNeonEscalation(answers: TriageAnswers): boolean {
+  const trapped = answers.focus_escapability.choice === 'trapped';
+  if (!trapped) return false;
+  const severeCount = [
+    answers.visual_clipping.score ?? 0,
+    answers.screen_reader_clarity.score ?? 0,
+    answers.plain_language_clarity.score ?? 0,
+  ].filter((score) => score >= 1.5).length;
+  return severeCount >= 2;
+}
+
+export async function runRubricTriage(
+  req: TriageRequest,
+  fetchImpl: typeof fetch = fetch
+): Promise<TriageResponse> {
+  const resp = await fetchImpl('/api/triage', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(req),
+  });
+
+  if (!resp.ok) {
+    let message = `Triage request failed (HTTP ${resp.status})`;
+    let code: string | undefined;
+    try {
+      const errBody = (await resp.json()) as ApiErrorResponse;
+      if (errBody?.error) {
+        message = errBody.error;
+      }
+      code = errBody?.code;
+    } catch {
+      // Keep status fallback message
+    }
+    throw new TriageApiError(message, resp.status, code);
+  }
+
+  const data = (await resp.json()) as TriageResponse;
+  if (
+    !data ||
+    !data.answers ||
+    !data.answers.focus_escapability ||
+    !data.answers.visual_clipping ||
+    !data.answers.screen_reader_clarity ||
+    !data.answers.plain_language_clarity
+  ) {
+    throw new TriageApiError('Malformed /api/triage response payload', 500, 'invalid_response');
+  }
+
+  return data;
+}
