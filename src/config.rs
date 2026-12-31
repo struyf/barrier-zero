@@ -50,7 +50,7 @@ impl AppConfig {
         let rate_limit_per_min = env::var("RATE_LIMIT_PER_MIN")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(45);
+            .unwrap_or(90);
 
         Self {
             port,

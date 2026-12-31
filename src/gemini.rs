@@ -209,7 +209,7 @@ pub struct GeminiClient {
 impl GeminiClient {
     pub fn new(base_url: String, api_key: Option<String>) -> Result<Self, GeminiError> {
         let http = Client::builder()
-            .timeout(Duration::from_secs(45))
+            .timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| GeminiError::Transport(e.to_string()))?;
         Ok(Self {

@@ -5,6 +5,7 @@ pub mod gemini;
 pub mod persona;
 pub mod probe;
 pub mod rate_limit;
+pub mod remediate;
 pub mod targets;
 pub mod triage;
 pub mod tts;

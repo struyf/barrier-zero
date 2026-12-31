@@ -81,7 +81,8 @@ export function shouldRecommendNeonEscalation(answers: TriageAnswers): boolean {
 
 export async function runRubricTriage(
   req: TriageRequest,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<TriageResponse> {
   const resp = await fetchImpl('/api/triage', {
     method: 'POST',
@@ -90,6 +91,7 @@ export async function runRubricTriage(
       Accept: 'application/json',
     },
     body: JSON.stringify(req),
+    signal,
   });
 
   if (!resp.ok) {

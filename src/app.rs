@@ -4,6 +4,7 @@ use crate::{
     gemini::{GeminiClient, GeminiError},
     persona::{run_persona_step, PersonaStepRequest, MAX_ALLOWED_STEPS},
     rate_limit::IpRateLimiter,
+    remediate::{run_remediation, RemediateRequest},
     targets::{builtin_targets, TargetsResponse},
     triage::{run_triage, TriageRequest},
     tts::{
@@ -343,12 +344,49 @@ async fn tts_handler(
     }
 }
 
+async fn remediate_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Json(payload): Json<RemediateRequest>,
+) -> Response {
+    let client_ip = extract_client_ip(&headers, connect_info);
+    if !state.limiter.check_and_consume(client_ip, 1.0) {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Rate limit exceeded for this IP; please wait a moment and try again.",
+        );
+    }
+
+    if payload.original_html.trim().is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "empty_html",
+            "original_html must contain non-empty HTML source to remediate.",
+        );
+    }
+
+    match run_remediation(
+        &state.gemini,
+        &state.config.reasoning_model,
+        &state.config.escalation_model,
+        &payload,
+    )
+    .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => gemini_error_response(err),
+    }
+}
+
 pub fn build_api_router(state: AppState) -> Router {
     let mutation_routes = Router::new()
         .route("/api/fetch-target", post(fetch_target_handler))
         .route("/api/triage", post(triage_handler))
         .route("/api/persona/step", post(persona_step_handler))
         .route("/api/tts", post(tts_handler))
+        .route("/api/remediate", post(remediate_handler))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES));
 
     Router::new()
@@ -1196,6 +1234,299 @@ mod tests {
             .header("content-type", "application/json")
             .header("x-forwarded-for", "198.51.100.90")
             .body(Body::from(r#"{"transcript":"Button, Submit Application."}"#))
+            .unwrap();
+        let resp2 = app.oneshot(missing_key_req).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body2: Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body2["code"], "gemini_not_configured");
+    }
+
+    #[tokio::test]
+    async fn remediate_endpoint_synthesizes_patch_strips_probe_and_computes_unified_diff() {
+        use axum::{
+            extract::State as AxumState,
+            http::HeaderMap as AxumHeaders,
+            routing::post as axum_post,
+            Json as AxumJson, Router as AxumRouter,
+        };
+        use serde_json::json;
+        use tokio::sync::Mutex;
+
+        type CapturedRemediate = Arc<Mutex<Vec<(String, Value)>>>;
+
+        let captured: CapturedRemediate = Arc::new(Mutex::new(Vec::new()));
+        let mock_state = captured.clone();
+
+        let patched_html_fenced = "```html\n<!doctype html>\n<html lang=\"en\">\n<body>\n  <button type=\"button\" aria-label=\"Close dialog\" data-bz-id=\"bz-leak\">Close</button>\n  <p>Upload your utility bill to apply for heating support.</p>\n</body>\n</html>\n```";
+        let model_json_payload = json!({
+            "patched_html": patched_html_fenced,
+            "change_summary": "Added accessible close button label, Escape dismissal, and plain-language instructions.",
+            "fixes_applied": [
+                "Added aria-label='Close dialog' to icon close control",
+                "Rewrote bureaucratic ordinance notice into plain language"
+            ]
+        })
+        .to_string();
+
+        let mock_app = AxumRouter::new()
+            .route(
+                "/v1beta/interactions",
+                axum_post(
+                    move |AxumState(log): AxumState<CapturedRemediate>,
+                          headers: AxumHeaders,
+                          AxumJson(body): AxumJson<Value>| {
+                        let resp_text = model_json_payload.clone();
+                        async move {
+                            let key = headers
+                                .get("x-goog-api-key")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            log.lock().await.push((key, body));
+                            AxumJson(json!({
+                                "id": "v1_remediate_1",
+                                "status": "completed",
+                                "steps": [{
+                                    "type": "model_output",
+                                    "content": [{
+                                        "type": "text",
+                                        "text": resp_text
+                                    }]
+                                }],
+                                "usage": {
+                                    "total_tokens": 1420,
+                                    "total_input_tokens": 920,
+                                    "total_cached_tokens": 0,
+                                    "total_output_tokens": 500,
+                                    "total_thought_tokens": 110
+                                }
+                            }))
+                        }
+                    },
+                ),
+            )
+            .with_state(mock_state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let mut config = AppConfig::from_env();
+        config.gemini_base_url = format!("http://{addr}");
+        config.gemini_api_key = Some("mock-remediate-key-do-not-use".to_string());
+        config.reasoning_model = "gemini-helium".to_string();
+        config.escalation_model = "gemini-4-neon".to_string();
+        config.rate_limit_per_min = 90;
+        let gemini = GeminiClient::new(
+            config.gemini_base_url.clone(),
+            config.gemini_api_key.clone(),
+        )
+        .expect("client");
+        let state = AppState {
+            config,
+            gemini,
+            limiter: Arc::new(IpRateLimiter::new(90)),
+            tts_cache: Arc::new(crate::tts::TtsCache::default()),
+        };
+
+        let app = build_api_router(state);
+
+        let dirty_original_html = "<!doctype html>\n<html lang=\"en\">\n<body>\n  <button data-bz-id=\"bz-2\">×</button>\n  <p>Pursuant to Ordinance 42-B, remit attested affidavit.</p>\n<script data-bz-probe=\"runtime\">window.__BZ_PROBE__=1;</script>\n</body>\n</html>";
+
+        // 1. Standard repair -> gemini-helium
+        let standard_req = json!({
+            "original_html": dirty_original_html,
+            "target_title": "Municipal Housing Portal",
+            "user_goal": "Close dialog and submit",
+            "persona_id": "maya",
+            "deep_repair": false,
+            "probe": {
+                "viewport_mode": "desktop",
+                "viewport_width": 1024,
+                "viewport_height": 430,
+                "modal_trap_detected": false,
+                "nodes": [],
+                "defects": [{
+                    "kind": "unlabeled_control",
+                    "severity": "high",
+                    "node_id": "bz-2",
+                    "detail": "Icon button has no accessible name"
+                }],
+                "visible_copy_sample": "Pursuant to Ordinance 42-B"
+            },
+            "triage_summary": {
+                "answers": {
+                    "focus_escapability": { "choice": "escapable", "confidence": 0.9 },
+                    "visual_clipping": { "score": 0.3 },
+                    "screen_reader_clarity": { "score": 1.6 },
+                    "plain_language_clarity": { "score": 1.4 }
+                }
+            },
+            "failed_trace": [{
+                "step_index": 1,
+                "action": "BLOCKED",
+                "persona_thought": "Unlabeled close button.",
+                "spoken_screen_reader": "Unlabeled button.",
+                "barrier_summary": "Icon button has no accessible name."
+            }]
+        });
+
+        let resp1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/remediate")
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "198.51.100.91")
+                    .body(Body::from(standard_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        let body1: Value =
+            serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body1["model_used"], "gemini-helium");
+        assert_eq!(body1["escalated"], false);
+        let patched = body1["patched_html"].as_str().expect("patched_html");
+        assert!(patched.starts_with("<!doctype html>"));
+        assert!(!patched.contains("```"));
+        assert!(!patched.contains("data-bz-id"));
+        let diff = body1["unified_diff"].as_str().expect("unified_diff");
+        assert!(diff.starts_with("--- a/target.html\n+++ b/target.html\n"));
+        assert!(diff.contains("@@ "));
+        assert!(!diff.contains("data-bz-probe"));
+        assert!(!diff.contains("data-bz-id"));
+        assert_eq!(body1["fixes_applied"].as_array().unwrap().len(), 2);
+        assert_eq!(body1["usage"]["total_tokens"], 1420);
+
+        // 2. Compound trap (focus_escapability=trapped + >=2 severe rubrics >= 1.5) -> escalates to gemini-4-neon
+        let compound_req = json!({
+            "original_html": dirty_original_html,
+            "target_title": "Municipal Housing Portal",
+            "user_goal": "Close dialog and submit",
+            "persona_id": "maya",
+            "deep_repair": false,
+            "probe": {
+                "viewport_mode": "mobile_360",
+                "viewport_width": 360,
+                "viewport_height": 480,
+                "modal_trap_detected": true,
+                "nodes": [],
+                "defects": [],
+                "visible_copy_sample": "Ordinance 42-B"
+            },
+            "triage_summary": {
+                "answers": {
+                    "focus_escapability": { "choice": "trapped", "confidence": 0.96 },
+                    "visual_clipping": { "score": 1.72 },
+                    "screen_reader_clarity": { "score": 1.85 },
+                    "plain_language_clarity": { "score": 1.61 }
+                }
+            },
+            "failed_trace": []
+        });
+
+        let resp2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/remediate")
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "198.51.100.91")
+                    .body(Body::from(compound_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let body2: Value =
+            serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body2["model_used"], "gemini-4-neon");
+        assert_eq!(body2["escalated"], true);
+
+        // 3. Explicit deep_repair=true -> escalates to gemini-4-neon even without triage_summary
+        let deep_req = json!({
+            "original_html": dirty_original_html,
+            "user_goal": "Close dialog and submit",
+            "deep_repair": true,
+            "probe": {
+                "viewport_mode": "desktop",
+                "viewport_width": 1024,
+                "viewport_height": 430
+            },
+            "triage_summary": null,
+            "failed_trace": []
+        });
+
+        let resp3 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/remediate")
+                    .header("content-type", "application/json")
+                    .header("x-forwarded-for", "198.51.100.91")
+                    .body(Body::from(deep_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp3.status(), StatusCode::OK);
+        let body3: Value =
+            serde_json::from_slice(&resp3.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body3["model_used"], "gemini-4-neon");
+        assert_eq!(body3["escalated"], true);
+
+        // Inspect captured upstream payloads
+        let calls = captured.lock().await;
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].0, "mock-remediate-key-do-not-use");
+        assert_eq!(calls[0].1["model"], "gemini-helium");
+        assert_eq!(calls[0].1["response_format"]["type"], "text");
+        assert_eq!(calls[0].1["response_format"]["mime_type"], "application/json");
+        let sent_prompt = calls[0].1["input"].as_str().unwrap();
+        assert!(!sent_prompt.contains("data-bz-probe"));
+        assert!(!sent_prompt.contains("data-bz-id=\"bz-2\""));
+        assert_eq!(calls[1].1["model"], "gemini-4-neon");
+        assert_eq!(calls[2].1["model"], "gemini-4-neon");
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn remediate_endpoint_validates_empty_html_and_missing_api_key() {
+        let app = build_api_router(test_state(10));
+
+        // Empty HTML -> 400 Bad Request
+        let empty_req = Request::builder()
+            .method("POST")
+            .uri("/api/remediate")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.92")
+            .body(Body::from(
+                r#"{"original_html":"   ","user_goal":"Fix","deep_repair":false,"probe":{}}"#,
+            ))
+            .unwrap();
+        let resp1 = app.clone().oneshot(empty_req).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::BAD_REQUEST);
+        let body1: Value =
+            serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body1["code"], "empty_html");
+
+        // Missing API key -> 503 Service Unavailable
+        let missing_key_req = Request::builder()
+            .method("POST")
+            .uri("/api/remediate")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.92")
+            .body(Body::from(
+                r#"{"original_html":"<html><body><button>X</button></body></html>","user_goal":"Fix","deep_repair":false,"probe":{}}"#,
+            ))
             .unwrap();
         let resp2 = app.oneshot(missing_key_req).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);

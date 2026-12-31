@@ -153,7 +153,15 @@ export interface StudioActionLogEntry {
   id: string;
   timestamp: string;
   slot: StageSlot;
-  action: ProbeActionType | 'PROBE' | 'VIEWPORT' | 'TRIAGE' | 'PERSONA' | 'TTS';
+  action:
+    | ProbeActionType
+    | 'PROBE'
+    | 'VIEWPORT'
+    | 'TRIAGE'
+    | 'PERSONA'
+    | 'TTS'
+    | 'REMEDIATE'
+    | 'VERIFY';
   effect: string;
   previous_node_id: string | null;
   active_node_id: string | null;
@@ -332,6 +340,81 @@ export interface TtsSlotState {
   chars: number;
   cacheKeyPrefix: string | null;
   error: string | null;
+}
+
+export interface DiffStats {
+  additions: number;
+  deletions: number;
+  hunks: number;
+}
+
+export interface RemediateRequest {
+  original_html: string;
+  target_title?: string;
+  user_goal: string;
+  persona_id: PersonaId;
+  deep_repair: boolean;
+  probe: ProbeSnapshot;
+  triage_summary: TriageResponse | TriageAnswers | null;
+  failed_trace: Array<Record<string, unknown>>;
+}
+
+export interface RemediateResponse {
+  model_used: string;
+  escalated: boolean;
+  escalation_reason?: string | null;
+  latency_ms: number;
+  patched_html: string;
+  change_summary: string;
+  fixes_applied: string[];
+  unified_diff: string;
+  diff_stats?: DiffStats;
+  usage: PersonaTokenUsage;
+}
+
+export type RemediationPhase =
+  | 'idle'
+  | 'synthesizing'
+  | 'mounting'
+  | 'verifying_triage'
+  | 'verifying_persona'
+  | 'verified'
+  | 'error'
+  | 'cancelled';
+
+export interface VerificationSummary {
+  beforeDefects: number;
+  afterDefects: number;
+  beforeTrap: boolean;
+  afterTrap: boolean;
+  beforeFocusChoice: string | null;
+  afterFocusChoice: string | null;
+  beforeAvgRubric: number | null;
+  afterAvgRubric: number | null;
+  beforePersonaStatus: PersonaRunStatus;
+  afterPersonaStatus: PersonaRunStatus;
+  resolved: boolean;
+  headline: string;
+}
+
+export interface RemediationState {
+  phase: RemediationPhase;
+  deepRepair: boolean;
+  autoVerify: boolean;
+  result: RemediateResponse | null;
+  error: string | null;
+  completedAt: string | null;
+  verification: VerificationSummary | null;
+}
+
+export type DiffLineKind = 'file-header' | 'hunk' | 'add' | 'del' | 'context';
+
+export interface ParsedDiffLine {
+  kind: DiffLineKind;
+  oldLine: number | null;
+  newLine: number | null;
+  prefix: string;
+  content: string;
 }
 
 export type HostToIframeMessage =

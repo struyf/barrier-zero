@@ -24,9 +24,19 @@ import {
   createInitialTtsSlotState,
   requestScreenReaderTts,
 } from '../api/ttsClient';
+import {
+  RemediateApiError,
+  buildDownloadFilename,
+  computeVerificationSummary,
+  createInitialRemediationState,
+  requestRemediation,
+  serializeFailedTrace,
+  stripProbeArtifactsFromHtml,
+} from '../api/remediateClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
 import { renderPersonaPanelMarkup } from './PersonaPanel';
+import { renderRemediationPanelMarkup } from './RemediationPanel';
 import { renderTriagePanelMarkup } from './TriagePanel';
 import { renderTtsProofPanelMarkup } from './TtsProofPanel';
 import type {
@@ -39,6 +49,8 @@ import type {
   ProbeActionType,
   ProbeDefect,
   ProbeSnapshot,
+  RemediateResponse,
+  RemediationState,
   StageSlot,
   StudioActionLogEntry,
   TargetAppSummary,
@@ -122,7 +134,13 @@ export class StudioApp {
   private triageSlot: StageSlot = 'before';
   private decisionModelName = 'gemini-decision-2';
   private reasoningModelName = 'gemini-helium';
+  private escalationModelName = 'gemini-4-neon';
   private ttsModelName = 'gemini-3.8-flash-tts';
+  private runToken = 0;
+  private remediationAbortController: AbortController | null = null;
+  private remediationState: RemediationState = createInitialRemediationState();
+  private copiedDiff = false;
+  private copiedDiffTimer: number | null = null;
   private triageState: Record<StageSlot, TriageSlotState> = {
     before: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
     after: { loading: false, stale: false, error: null, result: null, evaluated_at: null },
@@ -223,9 +241,9 @@ export class StudioApp {
     };
 
     this.clearBanner();
-    this.stopPersonaRun();
-    this.stopAllTts();
+    this.cancelActiveRuns();
     this.selectedPersona = found.default_persona;
+    this.resetRemediationState();
     this.resetTriageState();
     this.resetPersonaSessions();
     this.resetTtsState();
@@ -261,6 +279,7 @@ export class StudioApp {
     this.resetPersonaSlot('before');
     this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderRemediationPanel();
     this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
@@ -283,6 +302,7 @@ export class StudioApp {
     this.resetPersonaSlot('after');
     this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderRemediationPanel();
     this.renderTtsPanel();
     this.renderPersonaPanel();
     this.renderInspector();
@@ -303,6 +323,249 @@ export class StudioApp {
 
   getTtsState(slot: StageSlot): TtsSlotState {
     return this.ttsState[slot];
+  }
+
+  getRemediationState(): RemediationState {
+    return this.remediationState;
+  }
+
+  cancelActiveRuns(): void {
+    this.runToken += 1;
+    if (this.remediationAbortController) {
+      this.remediationAbortController.abort();
+      this.remediationAbortController = null;
+    }
+    this.stopPersonaRun();
+    this.stopAllTts();
+  }
+
+  cancelRemediation(): void {
+    this.cancelActiveRuns();
+    if (
+      this.remediationState.phase === 'synthesizing' ||
+      this.remediationState.phase === 'mounting' ||
+      this.remediationState.phase === 'verifying_triage' ||
+      this.remediationState.phase === 'verifying_persona'
+    ) {
+      this.remediationState = {
+        ...this.remediationState,
+        phase: 'cancelled',
+        error: null,
+      };
+      this.renderRemediationPanel();
+      this.announce('Cancelled active remediation and verification sequence.');
+    }
+  }
+
+  async runRemediation(
+    options: { deepRepair?: boolean; autoVerify?: boolean } = {}
+  ): Promise<RemediateResponse | null> {
+    const beforeSnap = this.getSnapshot('before');
+    if (!beforeSnap) {
+      this.remediationState = {
+        ...this.remediationState,
+        phase: 'error',
+        error: 'Wait for the Before stage probe to finish before synthesizing a patch.',
+      };
+      this.renderRemediationPanel();
+      return null;
+    }
+
+    this.cancelActiveRuns();
+    const token = ++this.runToken;
+    const controller = new AbortController();
+    this.remediationAbortController = controller;
+
+    const deepRepair = options.deepRepair ?? this.remediationState.deepRepair;
+    const autoVerify = options.autoVerify ?? this.remediationState.autoVerify;
+
+    this.remediationState = {
+      ...this.remediationState,
+      phase: 'synthesizing',
+      deepRepair,
+      autoVerify,
+      error: null,
+      verification: null,
+    };
+    this.renderRemediationPanel();
+    this.announce('Synthesizing surgical remediation patch with Gemini…');
+
+    try {
+      const res = await requestRemediation(
+        {
+          original_html: stripProbeArtifactsFromHtml(this.activeTarget.html),
+          target_title: this.activeTarget.title,
+          user_goal: this.activeTarget.user_goal,
+          persona_id: this.selectedPersona,
+          deep_repair: deepRepair,
+          probe: beforeSnap,
+          triage_summary: this.triageState.before.result,
+          failed_trace: serializeFailedTrace(this.personaState.before.steps),
+        },
+        fetch,
+        controller.signal
+      );
+
+      if (token !== this.runToken || controller.signal.aborted) {
+        return null;
+      }
+
+      this.remediationState = {
+        ...this.remediationState,
+        phase: 'mounting',
+        result: res,
+        error: null,
+      };
+      this.pushLog(
+        'after',
+        'REMEDIATE',
+        `${res.model_used}${res.escalated ? ' [ESCALATED]' : ''} (${res.latency_ms}ms): ${res.change_summary}`,
+        null,
+        null,
+        false,
+        beforeSnap.defects.length
+      );
+      this.renderRemediationPanel();
+      this.renderInspector();
+
+      this.updateStageSubtitles(
+        this.activeTarget.title,
+        `Patched via ${res.model_used} (${res.latency_ms}ms)`
+      );
+      await this.loadAfterHtml(res.patched_html);
+
+      if (token !== this.runToken || controller.signal.aborted) {
+        return res;
+      }
+
+      if (autoVerify) {
+        await this.verifyAfterStageInternal(token, controller.signal);
+      } else {
+        const verification = computeVerificationSummary({
+          beforeSnap: this.getSnapshot('before'),
+          afterSnap: this.getSnapshot('after'),
+          beforeTriage: this.triageState.before.result,
+          afterTriage: this.triageState.after.result,
+          beforePersona: this.personaState.before,
+          afterPersona: this.personaState.after,
+        });
+        this.remediationState = {
+          ...this.remediationState,
+          phase: 'verified',
+          completedAt: nowStamp(),
+          verification,
+        };
+        this.renderRemediationPanel();
+        this.announce(`Mounted remediated HTML into After stage (${verification.afterDefects} defects).`);
+      }
+
+      return res;
+    } catch (err) {
+      if (
+        token !== this.runToken ||
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return null;
+      }
+      const message =
+        err instanceof RemediateApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Code remediation failed.';
+      this.remediationState = {
+        ...this.remediationState,
+        phase: 'error',
+        error: message,
+      };
+      this.renderRemediationPanel();
+      this.announce(`Remediation failed: ${message}`);
+      return null;
+    } finally {
+      if (this.remediationAbortController === controller) {
+        this.remediationAbortController = null;
+      }
+    }
+  }
+
+  async reverifyAfterStage(): Promise<void> {
+    if (!this.getSnapshot('after')) return;
+    this.cancelActiveRuns();
+    const token = ++this.runToken;
+    const controller = new AbortController();
+    this.remediationAbortController = controller;
+
+    try {
+      await this.verifyAfterStageInternal(token, controller.signal);
+    } finally {
+      if (this.remediationAbortController === controller) {
+        this.remediationAbortController = null;
+      }
+    }
+  }
+
+  private async verifyAfterStageInternal(token: number, signal: AbortSignal): Promise<void> {
+    if (token !== this.runToken || signal.aborted) return;
+
+    this.remediationState = {
+      ...this.remediationState,
+      phase: 'verifying_triage',
+      error: null,
+    };
+    this.triageSlot = 'after';
+    this.renderRemediationPanel();
+    this.renderTriagePanel();
+
+    await this.runTriage('after', signal);
+    if (token !== this.runToken || signal.aborted) return;
+
+    this.remediationState = {
+      ...this.remediationState,
+      phase: 'verifying_persona',
+    };
+    this.personaSlot = 'after';
+    this.renderRemediationPanel();
+    this.renderPersonaPanel();
+
+    await this.runPersona('after', {
+      resetBeforeRun: true,
+      stepDelayMs: 320,
+      externalSignal: signal,
+    });
+    if (token !== this.runToken || signal.aborted) return;
+
+    const afterSnap = this.getSnapshot('after');
+    const verification = computeVerificationSummary({
+      beforeSnap: this.getSnapshot('before'),
+      afterSnap,
+      beforeTriage: this.triageState.before.result,
+      afterTriage: this.triageState.after.result,
+      beforePersona: this.personaState.before,
+      afterPersona: this.personaState.after,
+    });
+
+    this.remediationState = {
+      ...this.remediationState,
+      phase: 'verified',
+      completedAt: nowStamp(),
+      verification,
+      error: null,
+    };
+    this.pushLog(
+      'after',
+      'VERIFY',
+      verification.headline,
+      null,
+      afterSnap?.active_node_id ?? null,
+      afterSnap?.modal_trap_detected ?? false,
+      verification.afterDefects
+    );
+    this.syncTtsTranscripts();
+    this.renderTtsPanel();
+    this.renderRemediationPanel();
+    this.renderInspector();
+    this.announce(verification.headline);
   }
 
   setPersona(personaId: PersonaId): void {
@@ -332,7 +595,7 @@ export class StudioApp {
 
   async runPersona(
     slot: StageSlot,
-    options: { resetBeforeRun?: boolean; stepDelayMs?: number } = {}
+    options: { resetBeforeRun?: boolean; stepDelayMs?: number; externalSignal?: AbortSignal } = {}
   ): Promise<PersonaSessionState> {
     if (this.isPersonaRunning()) {
       this.stopPersonaRun();
@@ -355,6 +618,14 @@ export class StudioApp {
 
     const controller = new AbortController();
     this.personaAbortController = controller;
+    const onExternalAbort = () => controller.abort();
+    if (options.externalSignal) {
+      if (options.externalSignal.aborted) {
+        controller.abort();
+      } else {
+        options.externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
     const driver = this.buildPersonaDriver(slot, controller.signal, options.stepDelayMs ?? 380);
 
     try {
@@ -364,6 +635,7 @@ export class StudioApp {
       this.announcePersonaOutcome(slot, finalState);
       return finalState;
     } finally {
+      options.externalSignal?.removeEventListener('abort', onExternalAbort);
       if (this.personaAbortController === controller) {
         this.personaAbortController = null;
       }
@@ -400,7 +672,7 @@ export class StudioApp {
     }
   }
 
-  async runTriage(slot: StageSlot): Promise<TriageResponse | null> {
+  async runTriage(slot: StageSlot, signal?: AbortSignal): Promise<TriageResponse | null> {
     const snap = this.getSnapshot(slot);
     if (!snap) {
       this.triageState[slot] = {
@@ -424,11 +696,24 @@ export class StudioApp {
         slot === 'before'
           ? this.activeTarget.title
           : `${this.activeTarget.title} (After Remediation)`;
-      const res = await runRubricTriage({
-        target_title: stageTitle,
-        user_goal: this.activeTarget.user_goal,
-        probe: snap,
-      });
+      const res = await runRubricTriage(
+        {
+          target_title: stageTitle,
+          user_goal: this.activeTarget.user_goal,
+          probe: snap,
+        },
+        fetch,
+        signal
+      );
+
+      if (signal?.aborted) {
+        this.triageState[slot] = {
+          ...this.triageState[slot],
+          loading: false,
+        };
+        this.renderTriagePanel();
+        return null;
+      }
 
       this.decisionModelName = res.model;
       this.triageState[slot] = {
@@ -454,12 +739,21 @@ export class StudioApp {
         snap.defects.length
       );
       this.renderTriagePanel();
+      this.renderRemediationPanel();
       this.renderInspector();
       this.announce(
         `Calibrated triage completed for ${slot} stage in ${res.latency_ms} milliseconds with zero output tokens.`
       );
       return res;
     } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        this.triageState[slot] = {
+          ...this.triageState[slot],
+          loading: false,
+        };
+        this.renderTriagePanel();
+        return null;
+      }
       const message =
         err instanceof TriageApiError
           ? err.message
@@ -601,9 +895,12 @@ export class StudioApp {
   }
 
   destroy(): void {
-    this.stopPersonaRun();
-    this.stopAllTts();
+    this.cancelActiveRuns();
     this.revokeTtsUrls();
+    if (this.copiedDiffTimer !== null) {
+      window.clearTimeout(this.copiedDiffTimer);
+      this.copiedDiffTimer = null;
+    }
     document.removeEventListener('keydown', this.handleGlobalKeydown);
     this.beforeBridge.destroy();
     this.afterBridge.destroy();
@@ -661,6 +958,8 @@ export class StudioApp {
             ${this.renderStageCard('before', 'Before · Target App')}
             ${this.renderStageCard('after', 'After · Remediated')}
           </section>
+
+          <div id="remediation-slot" class="remediation-slot"></div>
 
           <div id="tts-slot" class="tts-slot"></div>
 
@@ -779,6 +1078,7 @@ export class StudioApp {
     this.renderTargetDock();
     this.syncTtsTranscripts();
     this.renderTriagePanel();
+    this.renderRemediationPanel();
     this.renderTtsPanel();
     this.renderPersonaPanel();
   }
@@ -934,7 +1234,10 @@ export class StudioApp {
         byte_len: res.byte_len,
         html: res.sanitized_html,
       };
+      this.cancelActiveRuns();
+      this.resetRemediationState();
       this.resetTriageState();
+      this.resetPersonaSessions();
       this.resetTtsState();
       this.renderTargetDock();
       this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
@@ -999,7 +1302,10 @@ export class StudioApp {
         byte_len: validation.bytes,
         html: rawHtml,
       };
+      this.cancelActiveRuns();
+      this.resetRemediationState();
       this.resetTriageState();
+      this.resetPersonaSessions();
       this.resetTtsState();
       this.renderTargetDock();
       this.updateStageSubtitles(title, 'Custom comparison or awaiting patch');
@@ -1216,11 +1522,13 @@ export class StudioApp {
       dot.className = data.gemini_key_configured ? 'health-dot ok' : 'health-dot warn';
       this.decisionModelName = data.models.decision || 'gemini-decision-2';
       this.reasoningModelName = data.models.reasoning || 'gemini-helium';
+      this.escalationModelName = data.models.escalation || 'gemini-4-neon';
       this.ttsModelName = data.models.tts || 'gemini-3.8-flash-tts';
       text.textContent = `${data.models.reasoning} · ${data.models.decision}`;
       const pill = this.mustQuery<HTMLElement>('#health-pill');
       pill.title = `v${data.version} | reasoning=${data.models.reasoning} | escalation=${data.models.escalation} | decision=${data.models.decision} | tts=${data.models.tts}`;
       this.renderTriagePanel();
+      this.renderRemediationPanel();
       this.renderTtsPanel();
       this.renderPersonaPanel();
     } catch {
@@ -2120,6 +2428,115 @@ export class StudioApp {
           void this.playTtsSlot(slot);
         }
       });
+    });
+  }
+
+  private resetRemediationState(): void {
+    this.copiedDiff = false;
+    if (this.copiedDiffTimer !== null) {
+      window.clearTimeout(this.copiedDiffTimer);
+      this.copiedDiffTimer = null;
+    }
+    this.remediationState = {
+      ...createInitialRemediationState(),
+      deepRepair: this.remediationState.deepRepair,
+      autoVerify: this.remediationState.autoVerify,
+    };
+    this.renderRemediationPanel();
+  }
+
+  private triggerTextDownload(filename: string, content: string, mimeType: string): void {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  private renderRemediationPanel(): void {
+    const host = this.root.querySelector<HTMLElement>('#remediation-slot');
+    if (!host) return;
+
+    host.innerHTML = renderRemediationPanelMarkup({
+      state: this.remediationState,
+      reasoningModel: this.reasoningModelName,
+      escalationModel: this.escalationModelName,
+      beforeTriage: this.triageState.before.result,
+      canRemediate: this.beforeBridge.snapshot !== null && Boolean(this.activeTarget.html.trim()),
+      hasPatchedAfter: this.remediationState.result !== null,
+      copiedDiff: this.copiedDiff,
+    });
+
+    host.querySelector<HTMLInputElement>('#deep-repair-toggle')?.addEventListener('change', (e) => {
+      const checked = (e.currentTarget as HTMLInputElement).checked;
+      this.remediationState = {
+        ...this.remediationState,
+        deepRepair: checked,
+      };
+      this.renderRemediationPanel();
+    });
+
+    host.querySelector<HTMLInputElement>('#auto-verify-toggle')?.addEventListener('change', (e) => {
+      const checked = (e.currentTarget as HTMLInputElement).checked;
+      this.remediationState = {
+        ...this.remediationState,
+        autoVerify: checked,
+      };
+      this.renderRemediationPanel();
+    });
+
+    host.querySelector<HTMLButtonElement>('#run-remediate-btn')?.addEventListener('click', () => {
+      void this.runRemediation();
+    });
+
+    host.querySelector<HTMLButtonElement>('#reverify-after-btn')?.addEventListener('click', () => {
+      void this.reverifyAfterStage();
+    });
+
+    host.querySelector<HTMLButtonElement>('#cancel-remediate-btn')?.addEventListener('click', () => {
+      this.cancelRemediation();
+    });
+
+    host.querySelector<HTMLButtonElement>('#copy-diff-btn')?.addEventListener('click', async () => {
+      const diffText = this.remediationState.result?.unified_diff ?? '';
+      if (!diffText) return;
+      try {
+        await navigator.clipboard.writeText(diffText);
+        this.copiedDiff = true;
+        this.renderRemediationPanel();
+        if (this.copiedDiffTimer !== null) {
+          window.clearTimeout(this.copiedDiffTimer);
+        }
+        this.copiedDiffTimer = window.setTimeout(() => {
+          this.copiedDiff = false;
+          this.copiedDiffTimer = null;
+          this.renderRemediationPanel();
+        }, 2000);
+        this.announce('Copied Unified Git Diff to clipboard.');
+      } catch {
+        this.announce('Clipboard copy unavailable; use Download .patch instead.');
+      }
+    });
+
+    host.querySelector<HTMLButtonElement>('#download-patch-btn')?.addEventListener('click', () => {
+      const diffText = this.remediationState.result?.unified_diff ?? '';
+      if (!diffText) return;
+      const filename = buildDownloadFilename(this.activeTarget.id, 'patch');
+      this.triggerTextDownload(filename, diffText, 'text/x-diff;charset=utf-8');
+      this.announce(`Downloaded ${filename}`);
+    });
+
+    host.querySelector<HTMLButtonElement>('#download-html-btn')?.addEventListener('click', () => {
+      const htmlText = this.remediationState.result?.patched_html ?? '';
+      if (!htmlText) return;
+      const filename = buildDownloadFilename(this.activeTarget.id, 'html');
+      this.triggerTextDownload(filename, htmlText, 'text/html;charset=utf-8');
+      this.announce(`Downloaded ${filename}`);
     });
   }
 
