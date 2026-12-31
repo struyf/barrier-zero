@@ -343,6 +343,43 @@ describe('ttsClient & TtsProofPanel', () => {
       'Waiting for patch'
     );
 
+    // Live caption banner renders immediate loading state with spinner and transitions cleanly to playing state
+    const loadingCaptionHtml = renderLiveCaptionBannerMarkup({
+      active: true,
+      loading: true,
+      slot: 'before',
+      speakerLabel: 'Blind User Screen Reader · Before (Broken Page)',
+      voice: 'Kore',
+      transcript: 'Dialog open. Focus trapped. Button, unlabeled.',
+    });
+    expect(loadingCaptionHtml).toContain('Generating screen-reader audio (~3s)...');
+    expect(loadingCaptionHtml).toContain('bz-spinner');
+    expect(loadingCaptionHtml).toContain('is-loading');
+
+    const loadingPanelHtml = renderTtsProofPanelMarkup({
+      ttsModel: 'gemini-3.8-flash-tts',
+      selectedVoice: 'Kore',
+      comparing: false,
+      before: { ...beforeState, status: 'loading' },
+      after: afterState,
+      hasMountedAfterPatch: true,
+      stepAudioStatus: {
+        activeKey: null,
+        loading: false,
+        playing: false,
+        cacheStatus: null,
+        error: null,
+      },
+    });
+    const loadingPanelDom = new JSDOM(loadingPanelHtml);
+    const loadingBtn = loadingPanelDom.window.document.querySelector<HTMLButtonElement>(
+      '#tts-play-before-btn'
+    );
+    expect(loadingBtn?.textContent).toContain('Generating voice...');
+    expect(loadingBtn?.querySelector('.bz-spinner')).not.toBeNull();
+    expect(loadingBtn?.disabled).toBe(true);
+    expect(loadingBtn?.getAttribute('aria-busy')).toBe('true');
+
     // Live caption banner renders speaker + transcript when playing and collapses when inactive
     const captionHtml = renderLiveCaptionBannerMarkup({
       active: true,
@@ -355,6 +392,7 @@ describe('ttsClient & TtsProofPanel', () => {
     expect(captionHtml).toContain('Blind User Screen Reader · Before (Broken Page)');
     expect(captionHtml).toContain('Dialog open. Focus trapped. Button, unlabeled.');
     expect(captionHtml).toContain('id="live-caption-stop-btn"');
+    expect(captionHtml).toContain('Stop');
 
     expect(
       renderLiveCaptionBannerMarkup({

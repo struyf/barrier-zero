@@ -9,7 +9,6 @@
     let idCounter = 0;
     let highlightedNodeId = null;
     let lastEscapeFailedModal = null;
-    let tabTrapConfirmedModal = null;
     let originalTextMap = new WeakMap();
     let expandedTextNodes = [];
     let overlayRoot = null;
@@ -557,7 +556,23 @@
       return result;
     }
 
-    function checkOcclusion(el, rect, vp, fixedOccluders) {
+    function getEffectiveZIndex(el) {
+      let best = 0;
+      let cur = el;
+      while (cur && cur.nodeType === 1 && cur !== doc.documentElement) {
+        const st = safeComputedStyle(cur);
+        if (st && st.position && st.position !== 'static') {
+          const z = parseInt(st.zIndex || '0', 10);
+          if (!Number.isNaN(z) && z > best) {
+            best = z;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return best;
+    }
+
+    function checkOcclusion(el, rect, vp, fixedOccluders, activeModal) {
       if (rect.width <= 0 || rect.height <= 0) return { occluded: false, by: null };
       const visLeft = Math.max(0, rect.x);
       const visRight = Math.min(vp.width, rect.x + rect.width);
@@ -589,12 +604,22 @@
 
       // Deterministic geometric overlap check against fixed/sticky bars (essential in jsdom & edge cases)
       const elSt = safeComputedStyle(el);
-      const elZ = elSt ? parseInt(elSt.zIndex || '0', 10) || 0 : 0;
+      const elZ = getEffectiveZIndex(el);
       const elPos = elSt ? elSt.position : 'static';
+      const modalZ = activeModal ? getEffectiveZIndex(activeModal) : 0;
+      const elInModal = Boolean(activeModal && (el === activeModal || activeModal.contains(el)));
       for (let i = 0; i < fixedOccluders.length; i += 1) {
         const occ = fixedOccluders[i];
         if (occ.el === el || el.contains(occ.el) || occ.el.contains(el)) continue;
-        if (elPos === 'fixed' && elZ > occ.zIndex) continue;
+        if ((elPos === 'fixed' || elZ > 0) && elZ > occ.zIndex) continue;
+        if (
+          elInModal &&
+          !activeModal.contains(occ.el) &&
+          !occ.el.contains(activeModal) &&
+          modalZ >= occ.zIndex
+        ) {
+          continue;
+        }
         const or = occ.rect;
         const interLeft = Math.max(rect.x, or.x);
         const interRight = Math.min(rect.x + rect.width, or.x + or.width);
@@ -617,7 +642,7 @@
     function findActiveModal() {
       if (!doc.body) return null;
       const candidates = doc.body.querySelectorAll(
-        'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-modal="true"]'
+        'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-modal="true"], .modal.open, .modal-backdrop.open'
       );
       for (let i = candidates.length - 1; i >= 0; i -= 1) {
         const c = candidates[i];
@@ -628,31 +653,9 @@
       return null;
     }
 
-    function modalHasAccessibleCloseControl(modalEl) {
-      if (!modalEl) return false;
-      const focusables = Array.from(
-        modalEl.querySelectorAll('button, a[href], [role="button"], input[type="button"], [tabindex]')
-      ).filter(function (el) {
-        return isFocusable(el);
-      });
-      for (let i = 0; i < focusables.length; i += 1) {
-        const el = focusables[i];
-        const name = computeAccessibleName(el).toLowerCase();
-        if (
-          el.hasAttribute('data-dismiss') ||
-          el.hasAttribute('data-close-modal') ||
-          /\b(close|cancel|dismiss|exit|done|back|return|sluit)\b/.test(name)
-        ) {
-          return true;
-        }
-      }
-      return false;
-    }
-
     function evaluateModalTrap(modalEl) {
       if (!modalEl) {
         lastEscapeFailedModal = null;
-        tabTrapConfirmedModal = null;
         return { trapped: false, reason: null, modalNodeId: null };
       }
       const modalNodeId = ensureBzId(modalEl);
@@ -663,21 +666,13 @@
           modalNodeId: modalNodeId,
         };
       }
-      if (tabTrapConfirmedModal === modalEl && !modalHasAccessibleCloseControl(modalEl)) {
+      const explicitTrap =
+        modalEl.getAttribute('data-focus-trap') === 'true' ||
+        Boolean(modalEl.closest && modalEl.closest('[data-focus-trap="true"]'));
+      if (explicitTrap) {
         return {
           trapped: true,
-          reason: 'Tab cycling is locked inside modal with no accessible close control.',
-          modalNodeId: modalNodeId,
-        };
-      }
-      const hasClose = modalHasAccessibleCloseControl(modalEl);
-      const explicitTrap = modalEl.getAttribute('data-focus-trap') === 'true';
-      if (explicitTrap || !hasClose) {
-        return {
-          trapped: true,
-          reason: explicitTrap
-            ? 'Active modal traps keyboard focus without a working Escape or accessible close exit.'
-            : 'Open modal dialog has no accessible focusable close/cancel control.',
+          reason: 'Active modal traps keyboard focus without a working Escape or accessible close exit.',
           modalNodeId: modalNodeId,
         };
       }
@@ -844,6 +839,16 @@
       return chunks.join(' | ').slice(0, 650);
     }
 
+    function hasDirectVisibleText(el) {
+      if (!el || el.nodeType !== 1) return false;
+      for (let c = 0; c < el.childNodes.length; c += 1) {
+        if (el.childNodes[c].nodeType === 3 && normalizeText(el.childNodes[c].nodeValue).length > 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     function runProbe() {
       const vp = getViewportDimensions();
       const fixedOccluders = getFixedOrStickyOccluders();
@@ -886,9 +891,15 @@
           isVisualSwitchMissingAria(el) ||
           ['button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'switch', 'tab'].indexOf(role) !== -1;
 
-        const occ = interactive ? checkOcclusion(el, rect, vp, fixedOccluders) : { occluded: false, by: null };
-        const hasVisibleCopy = visibleText.length > 0;
-        const contrastInfo = hasVisibleCopy ? computeElementContrast(el) : { ratio: null, threshold: 4.5 };
+        const isOutsideActiveModal = Boolean(
+          activeModal && el !== activeModal && !activeModal.contains(el)
+        );
+        const occ =
+          interactive && !isOutsideActiveModal
+            ? checkOcclusion(el, rect, vp, fixedOccluders, activeModal)
+            : { occluded: false, by: null };
+        const hasOwnText = hasDirectVisibleText(el);
+        const contrastInfo = hasOwnText ? computeElementContrast(el) : { ratio: null, threshold: 4.5 };
         const smallTouchTarget =
           interactive &&
           !disabled &&
@@ -1251,7 +1262,6 @@
           const nowEl = doc.activeElement;
           const nowId = nowEl && nowEl !== doc.body ? ensureBzId(nowEl) : null;
           if (activeModalBefore && nowEl && activeModalBefore.contains(nowEl)) {
-            tabTrapConfirmedModal = activeModalBefore;
             effect =
               action +
               ' intercepted by page script; focus wrapped inside modal at ' +
@@ -1358,7 +1368,6 @@
           effect = 'Pressed Escape, but active modal remained open (focus trap confirmed).';
         } else if (modalBefore && !modalAfter) {
           lastEscapeFailedModal = null;
-          tabTrapConfirmedModal = null;
           effect = 'Pressed Escape and successfully dismissed the active modal.';
         } else {
           effect = 'Dispatched Escape key event (no active modal open).';
@@ -1373,8 +1382,9 @@
         } else {
           const vp = getViewportDimensions();
           const fixedOccluders = getFixedOrStickyOccluders();
+          const activeModal = findActiveModal();
           const rect = getElementRect(target);
-          const occ = checkOcclusion(target, rect, vp, fixedOccluders);
+          const occ = checkOcclusion(target, rect, vp, fixedOccluders, activeModal);
           const tName = computeAccessibleName(target) || extractVisibleText(target) || targetNodeId;
           if (occ.occluded) {
             ok = false;

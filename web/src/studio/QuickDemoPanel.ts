@@ -2,6 +2,7 @@ import type {
   QuickDemoStageState,
   QuickDemoState,
   StudioErrorNotice,
+  TtsSlotState,
 } from '../types/contracts';
 
 export interface QuickDemoPanelRenderOptions {
@@ -12,6 +13,10 @@ export interface QuickDemoPanelRenderOptions {
   geminiKeyConfigured: boolean | null;
   globalNotice: StudioErrorNotice | null;
   hasMountedAfterPatch?: boolean;
+  ttsStatus?: {
+    before: TtsSlotState['status'];
+    after: TtsSlotState['status'];
+  };
   statusBanner?: {
     kind: 'info' | 'success' | 'error';
     message: string;
@@ -74,6 +79,29 @@ function renderGlobalNotice(notice: StudioErrorNotice | null): string {
       </div>
     </div>
   `;
+}
+
+function renderTopAudioButton(
+  slot: 'before' | 'after',
+  status: TtsSlotState['status'],
+  enabled: boolean
+): string {
+  const isBefore = slot === 'before';
+  const id = isBefore ? 'demo-hear-before-btn' : 'demo-hear-after-btn';
+
+  if (status === 'loading') {
+    return `<button type="button" class="btn btn-sm btn-tts-loading" id="${id}" aria-busy="true" disabled title="Generating screen-reader voice audio…"><span class="bz-spinner" aria-hidden="true"></span><span>Generating voice...</span></button>`;
+  }
+  if (status === 'playing') {
+    return `<button type="button" class="btn btn-sm btn-danger" id="${id}" title="Stop screen-reader audio">■ Stop (${isBefore ? 'Before' : 'After'})</button>`;
+  }
+  const label = isBefore ? '▶ Hear Blind User (Before)' : '▶ Hear Blind User (After)';
+  const title = isBefore
+    ? 'Listen to the screen-reader experience on the broken Before page'
+    : enabled
+      ? 'Listen to the screen-reader experience on the repaired After page'
+      : 'Waiting for repaired page';
+  return `<button type="button" class="btn btn-sm" id="${id}" ${enabled ? '' : 'disabled'} title="${escapeHtml(title)}">${label}</button>`;
 }
 
 /**
@@ -152,12 +180,14 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
         }
 
         const afterAudioEnabled = opts.hasMountedAfterPatch !== false;
+        const beforeAudioStatus = opts.ttsStatus?.before ?? 'idle';
+        const afterAudioStatus = opts.ttsStatus?.after ?? 'idle';
         const rightActionsHtml =
           demo.phase === 'completed'
             ? `
               <div class="stage-status-actions">
-                <button type="button" class="btn btn-sm" id="demo-hear-before-btn" title="Listen to the screen-reader experience on the broken Before page">▶ Hear Blind User (Before)</button>
-                <button type="button" class="btn btn-sm" id="demo-hear-after-btn" ${afterAudioEnabled ? '' : 'disabled'} title="${afterAudioEnabled ? 'Listen to the screen-reader experience on the repaired After page' : 'Waiting for repaired page'}">▶ Hear Blind User (After)</button>
+                ${renderTopAudioButton('before', beforeAudioStatus, true)}
+                ${renderTopAudioButton('after', afterAudioStatus, afterAudioEnabled)}
                 <button type="button" class="btn btn-sm btn-accent" id="demo-jump-diff-btn">Code Diff</button>
               </div>`
             : demo.phase === 'running'

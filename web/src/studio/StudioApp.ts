@@ -2568,6 +2568,7 @@ export class StudioApp {
       error: null,
     };
     this.renderTtsPanel();
+    this.announce(`Generating screen-reader audio for ${slot} stage…`);
 
     try {
       const result = await requestScreenReaderTts(
@@ -2963,6 +2964,7 @@ export class StudioApp {
 
   private renderTtsPanel(): void {
     this.renderLiveCaptionBanner();
+    this.renderQuickDemoPanel();
 
     const host = this.root.querySelector<HTMLElement>('#tts-slot');
     if (!host) return;
@@ -3173,12 +3175,18 @@ export class StudioApp {
     // 1. Agent & Audio badge
     const pBefore = this.personaState.before;
     const pAfter = this.personaState.after;
+    const ttsLoading =
+      this.ttsState.before.status === 'loading' ||
+      this.ttsState.after.status === 'loading' ||
+      this.stepAudioStatus.loading;
     const ttsPlaying =
       this.ttsState.before.status === 'playing' ||
       this.ttsState.after.status === 'playing' ||
       this.stepAudioStatus.playing;
     if (pBefore.status === 'running' || pAfter.status === 'running') {
       setBadge('drawer-badge-agent', 'Running', 'focus');
+    } else if (ttsLoading) {
+      setBadge('drawer-badge-agent', 'Generating…', 'focus');
     } else if (ttsPlaying) {
       setBadge('drawer-badge-agent', 'Audio', 'focus');
     } else if (pAfter.status === 'goal_reached') {
@@ -3271,6 +3279,10 @@ export class StudioApp {
       geminiKeyConfigured: this.geminiKeyConfigured,
       globalNotice: this.globalNotice,
       hasMountedAfterPatch: this.hasMountedAfterPatch(),
+      ttsStatus: {
+        before: this.ttsState.before.status,
+        after: this.ttsState.after.status,
+      },
       statusBanner: this.statusBanner,
     });
 

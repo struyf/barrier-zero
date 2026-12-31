@@ -57,7 +57,7 @@ function statusBadgeHtml(slot: StageSlot, state: TtsSlotState, awaitingPatch: bo
   }
   switch (state.status) {
     case 'loading':
-      return `<span class="metric-pill focus persona-pulse">Generating audio…</span>`;
+      return `<span class="metric-pill focus persona-pulse"><span class="bz-spinner bz-spinner-xs" aria-hidden="true"></span> Generating voice...</span>`;
     case 'playing':
       return `<span class="metric-pill ${slot === 'before' ? 'critical' : 'clean'} tts-playing-pill">Speaking Audio</span>`;
     case 'ready':
@@ -77,7 +77,7 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPat
   const heading = isBefore ? 'Before · Broken Page' : 'After · Repaired Page';
   const primaryLabel =
     state.status === 'loading'
-      ? 'Generating audio…'
+      ? 'Generating voice...'
       : state.status === 'playing'
         ? isBefore
           ? 'Stop Blind User Audio (Before)'
@@ -87,11 +87,13 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPat
           : 'Hear Blind User (After)';
 
   const primaryClass =
-    state.status === 'playing'
-      ? 'btn btn-danger'
-      : isBefore
-        ? 'btn btn-tts-before'
-        : 'btn btn-tts-after';
+    state.status === 'loading'
+      ? 'btn btn-tts-loading'
+      : state.status === 'playing'
+        ? 'btn btn-danger'
+        : isBefore
+          ? 'btn btn-tts-before'
+          : 'btn btn-tts-after';
 
   const sourceChipClass =
     awaitingPatch
@@ -112,7 +114,7 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPat
     : '';
 
   return `
-    <article class="tts-card ${slot}-tts-card ${state.status === 'playing' ? 'is-playing' : ''}" data-tts-card="${slot}">
+    <article class="tts-card ${slot}-tts-card ${state.status === 'playing' ? 'is-playing' : ''} ${state.status === 'loading' ? 'is-loading' : ''}" data-tts-card="${slot}">
       <div class="tts-card-head">
         <div class="tts-card-title-row">
           <span class="slot-badge ${slot}">${escapeHtml(heading)}</span>
@@ -143,10 +145,15 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPat
           class="${primaryClass}"
           id="tts-play-${slot}-btn"
           data-tts-play="${slot}"
+          aria-busy="${state.status === 'loading' ? 'true' : 'false'}"
           ${disabled ? 'disabled' : ''}
           ${disabledTitle ? `title="${escapeHtml(disabledTitle)}"` : ''}
         >
-          ${state.status === 'playing' ? '■ ' : '▶ '}${escapeHtml(primaryLabel)}
+          ${
+            state.status === 'loading'
+              ? '<span class="bz-spinner" aria-hidden="true"></span><span>Generating voice...</span>'
+              : `${state.status === 'playing' ? '■ ' : '▶ '}${escapeHtml(primaryLabel)}`
+          }
         </button>
 
         ${
@@ -177,17 +184,24 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPat
 }
 
 export function renderLiveCaptionBannerMarkup(opts: LiveCaptionBannerOptions): string {
-  if (!opts.active || !opts.transcript.trim()) {
+  if (!opts.active || (!opts.loading && !opts.transcript.trim())) {
     return '';
   }
 
   const toneClass = opts.slot === 'before' ? 'is-before' : 'is-after';
+  const stateClass = opts.loading ? 'is-loading' : 'is-playing';
   const statusPill = opts.loading
-    ? `<span class="metric-pill focus persona-pulse">Generating audio…</span>`
+    ? `<span class="metric-pill focus persona-pulse"><span class="bz-spinner bz-spinner-xs" aria-hidden="true"></span> Generating voice...</span>`
     : `<span class="metric-pill ${opts.slot === 'before' ? 'critical' : 'clean'} tts-playing-pill">Speaking Live</span>`;
+  const stopBtnHtml = opts.loading
+    ? `<button type="button" class="btn btn-sm" id="live-caption-stop-btn">Cancel</button>`
+    : `<button type="button" class="btn btn-sm btn-danger" id="live-caption-stop-btn">■ Stop</button>`;
+  const bodyHtml = opts.loading
+    ? `<p class="live-caption-text live-caption-loading" id="live-caption-transcript"><span class="bz-spinner" aria-hidden="true"></span><span>Generating screen-reader audio (~3s)...</span></p>`
+    : `<p class="live-caption-text" id="live-caption-transcript">“${escapeHtml(opts.transcript)}”</p>`;
 
   return `
-    <div class="live-caption-banner ${toneClass}" id="live-caption-banner" role="region" aria-label="Live screen-reader captions">
+    <div class="live-caption-banner ${toneClass} ${stateClass}" id="live-caption-banner" role="region" aria-label="Live screen-reader captions" aria-busy="${opts.loading ? 'true' : 'false'}">
       <div class="live-caption-head">
         <div class="live-caption-speaker">
           ${statusPill}
@@ -199,9 +213,9 @@ export function renderLiveCaptionBannerMarkup(opts: LiveCaptionBannerOptions): s
               : ''
           }
         </div>
-        <button type="button" class="btn btn-sm btn-danger" id="live-caption-stop-btn">■ Stop Audio</button>
+        ${stopBtnHtml}
       </div>
-      <p class="live-caption-text" id="live-caption-transcript">“${escapeHtml(opts.transcript)}”</p>
+      ${bodyHtml}
     </div>
   `;
 }

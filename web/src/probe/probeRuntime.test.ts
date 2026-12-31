@@ -267,4 +267,132 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(kinds.has('clipped_content')).toBe(true);
     expect(kinds.has('small_touch_target')).toBe(true);
   });
+
+  it('does not flag background controls outside an open accessible modal as occluded_control and closes cleanly on ESCAPE', () => {
+    const dom = new JSDOM(DEFAULT_AFTER_HTML, {
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+    });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 640, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 640, configurable: true });
+
+    const navElig = doc.getElementById('nav-eligibility')!;
+    const navDocs = doc.getElementById('nav-documents')!;
+    const openBtn = doc.getElementById('open-help-modal')!;
+    const tierBtn = doc.getElementById('tier-winter')!;
+    const smsBtn = doc.getElementById('sms-toggle')!;
+    const submitBtn = doc.getElementById('submit-application')!;
+    const modal = doc.getElementById('help-modal')!;
+    const closeBtn = doc.getElementById('modal-close-btn')!;
+    const caseInput = doc.getElementById('case-ref')!;
+    const modalSave = doc.getElementById('modal-save')!;
+
+    // Give every control realistic >=44x44 rects and a full-viewport modal backdrop
+    mockRect(navElig, { left: 16, top: 10, width: 110, height: 44 });
+    mockRect(navDocs, { left: 136, top: 10, width: 110, height: 44 });
+    mockRect(openBtn, { left: 256, top: 10, width: 130, height: 44 });
+    mockRect(tierBtn, { left: 16, top: 160, width: 520, height: 64 });
+    mockRect(smsBtn, { left: 460, top: 240, width: 64, height: 44 });
+    mockRect(submitBtn, { left: 16, top: 340, width: 220, height: 48 });
+    mockRect(modal, { left: 0, top: 0, width: 640, height: 640 });
+    mockRect(closeBtn, { left: 430, top: 190, width: 72, height: 44 });
+    mockRect(caseInput, { left: 150, top: 260, width: 340, height: 44 });
+    mockRect(modalSave, { left: 150, top: 320, width: 180, height: 48 });
+
+    // Simulate real browser elementsFromPoint: while modal is open, background points hit modal backdrop
+    Object.defineProperty(doc, 'elementsFromPoint', {
+      configurable: true,
+      value: (x: number, y: number) => {
+        if (modal.classList.contains('open')) {
+          const modalControls = [closeBtn, caseInput, modalSave];
+          for (const ctrl of modalControls) {
+            const r = ctrl.getBoundingClientRect();
+            if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+              return [ctrl, modal, doc.body];
+            }
+          }
+          return [modal, doc.body];
+        }
+        return [doc.body];
+      },
+    });
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'desktop' });
+    const beforeOpen = probe.runProbe();
+    expect(beforeOpen.defects).toHaveLength(0);
+
+    // Open accessible modal via CLICK_ID
+    const openId = openBtn.getAttribute('data-bz-id')!;
+    const opened = probe.executeAction('CLICK_ID', openId);
+    expect(opened.ok).toBe(true);
+    expect(modal.classList.contains('open')).toBe(true);
+    expect(opened.modal_trap_detected).toBe(false);
+    expect(opened.snapshot.defects.filter((d) => d.kind === 'occluded_control')).toHaveLength(0);
+    expect(opened.snapshot.defects.filter((d) => d.kind === 'focus_trap')).toHaveLength(0);
+    expect(opened.snapshot.defects).toHaveLength(0);
+
+    // Press ESCAPE — modal closes cleanly with 0 defects
+    const escaped = probe.executeAction('ESCAPE');
+    expect(escaped.ok).toBe(true);
+    expect(modal.classList.contains('open')).toBe(false);
+    expect(escaped.modal_trap_detected).toBe(false);
+    expect(escaped.snapshot.defects).toHaveLength(0);
+  });
+
+  it('supports visible .modal.open without false focus_trap, checks occlusion inside modal, and flags trap only if ESCAPE fails', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <button id="bg-btn" type="button" style="background:#1d4ed8;color:#ffffff;">Submit Application</button>
+      <div id="custom-modal" class="modal open" style="position:fixed;inset:0;z-index:90;background:rgba(0,0,0,0.6);">
+        <div class="modal-card" style="position:relative;background:#ffffff;color:#0f172a;">
+          <button id="modal-ok-btn" type="button" style="background:#1d4ed8;color:#ffffff;">Got it</button>
+          <div id="modal-blocker" style="position:fixed;top:240px;left:140px;width:220px;height:60px;z-index:95;background:#0f172a;color:#ffffff;">Banner</div>
+          <button id="modal-covered-btn" type="button" style="background:#1d4ed8;color:#ffffff;">Covered Inside Modal</button>
+        </div>
+      </div>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 640, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 640, configurable: true });
+
+    const bgBtn = doc.getElementById('bg-btn')!;
+    const modal = doc.getElementById('custom-modal')!;
+    const okBtn = doc.getElementById('modal-ok-btn')!;
+    const blocker = doc.getElementById('modal-blocker')!;
+    const coveredBtn = doc.getElementById('modal-covered-btn')!;
+
+    mockRect(bgBtn, { left: 20, top: 20, width: 180, height: 48 });
+    mockRect(modal, { left: 0, top: 0, width: 640, height: 640 });
+    mockRect(okBtn, { left: 140, top: 150, width: 120, height: 48 });
+    mockRect(blocker, { left: 140, top: 240, width: 220, height: 60 });
+    mockRect(coveredBtn, { left: 150, top: 246, width: 180, height: 48 });
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'desktop' });
+    const initial = probe.runProbe();
+
+    // Merely having an open modal without data-focus-trap must NOT flag focus_trap
+    expect(initial.modal_trap_detected).toBe(false);
+    expect(initial.defects.some((d) => d.kind === 'focus_trap')).toBe(false);
+
+    // Background button outside .modal.open must NOT be flagged as occluded_control
+    const bgId = bgBtn.getAttribute('data-bz-id')!;
+    expect(
+      initial.defects.some((d) => d.kind === 'occluded_control' && d.node_id === bgId)
+    ).toBe(false);
+
+    // Button INSIDE .modal.open covered by an element inside the modal IS still flagged as occluded_control
+    const coveredId = coveredBtn.getAttribute('data-bz-id')!;
+    expect(
+      initial.defects.some((d) => d.kind === 'occluded_control' && d.node_id === coveredId)
+    ).toBe(true);
+
+    // Pressing ESCAPE when modal has no Escape listener confirms focus trap
+    const escRes = probe.executeAction('ESCAPE');
+    expect(escRes.modal_trap_detected).toBe(true);
+    expect(escRes.snapshot.defects.some((d) => d.kind === 'focus_trap')).toBe(true);
+  });
 });

@@ -493,4 +493,144 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('shows immediate spinner loading feedback in top bar, audio panel, and live caption banner when clicking Hear Blind User, then transitions to playing', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    const prevAudio = globalThis.Audio;
+    const prevCreateObjectUrl = URL.createObjectURL;
+    const prevRevokeObjectUrl = URL.revokeObjectURL;
+
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    let resolveTtsFetch!: (resp: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveTtsFetch = resolve;
+        })
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const audioMockInstances: Array<{
+      play: ReturnType<typeof vi.fn>;
+      pause: ReturnType<typeof vi.fn>;
+      onended: (() => void) | null;
+      onerror: (() => void) | null;
+      src: string;
+      currentTime: number;
+    }> = [];
+    class MockAudio {
+      src = '';
+      currentTime = 0;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      play = vi.fn(() => Promise.resolve());
+      pause = vi.fn();
+      constructor() {
+        audioMockInstances.push(this);
+      }
+    }
+    globalThis.Audio = MockAudio as unknown as typeof Audio;
+    URL.createObjectURL = vi.fn(() => 'blob:http://localhost/mock-tts-wav');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      // Put demo into completed state so top status bar Hear Blind User buttons are visible
+      const completedDemo: QuickDemoState = {
+        ...createInitialQuickDemoState(),
+        phase: 'completed',
+        proofHeadline: 'Resolved 2 → 0 defects',
+        totalElapsedMs: 5200,
+        summaryMetrics: {
+          ...createInitialQuickDemoState().summaryMetrics,
+          resolved: true,
+        },
+      };
+      (app as unknown as { quickDemoState: QuickDemoState }).quickDemoState = completedDemo;
+      (app as unknown as { afterIsPlaceholder: boolean }).afterIsPlaceholder = false;
+      (app as unknown as { renderQuickDemoPanel: () => void }).renderQuickDemoPanel();
+      (app as unknown as { renderTtsPanel: () => void }).renderTtsPanel();
+
+      const topBeforeBtn = root.querySelector<HTMLButtonElement>('#demo-hear-before-btn')!;
+      expect(topBeforeBtn.textContent).toContain('Hear Blind User (Before)');
+
+      // Click Hear Blind User (Before) in top status bar
+      topBeforeBtn.click();
+
+      // Immediately synchronously transitions to loading state before fetch resolves
+      const topBtnLoading = root.querySelector<HTMLButtonElement>('#demo-hear-before-btn')!;
+      const panelBtnLoading = root.querySelector<HTMLButtonElement>('#tts-play-before-btn')!;
+      const liveCaptionLoading = root.querySelector<HTMLElement>('#live-caption-banner')!;
+
+      expect(topBtnLoading.textContent).toContain('Generating voice...');
+      expect(topBtnLoading.querySelector('.bz-spinner')).not.toBeNull();
+      expect(topBtnLoading.disabled).toBe(true);
+
+      expect(panelBtnLoading.textContent).toContain('Generating voice...');
+      expect(panelBtnLoading.querySelector('.bz-spinner')).not.toBeNull();
+      expect(panelBtnLoading.disabled).toBe(true);
+
+      expect(liveCaptionLoading).not.toBeNull();
+      expect(liveCaptionLoading.classList.contains('is-loading')).toBe(true);
+      expect(liveCaptionLoading.textContent).toContain('Generating screen-reader audio (~3s)...');
+      expect(liveCaptionLoading.querySelector('.bz-spinner')).not.toBeNull();
+
+      // Resolve TTS response with fake WAV
+      const fakeWav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
+      resolveTtsFetch({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'content-type': 'audio/wav',
+          'x-tts-cache': 'MISS',
+          'x-tts-voice': 'Kore',
+          'x-tts-chars': '48',
+          'x-tts-key': '1234567890abcdef',
+        }),
+        arrayBuffer: async () => fakeWav.buffer,
+      } as unknown as Response);
+
+      // Wait for async microtasks to transition into playing state
+      await new Promise((r) => setTimeout(r, 15));
+
+      const topBtnPlaying = root.querySelector<HTMLButtonElement>('#demo-hear-before-btn')!;
+      const liveCaptionPlaying = root.querySelector<HTMLElement>('#live-caption-banner')!;
+      const stopBtn = root.querySelector<HTMLButtonElement>('#live-caption-stop-btn')!;
+
+      expect(topBtnPlaying.textContent).toContain('Stop');
+      expect(liveCaptionPlaying.classList.contains('is-playing')).toBe(true);
+      expect(liveCaptionPlaying.textContent).not.toContain('Generating screen-reader audio (~3s)...');
+      expect(stopBtn.textContent).toContain('Stop');
+      expect(audioMockInstances).toHaveLength(1);
+      expect(audioMockInstances[0].play).toHaveBeenCalledTimes(1);
+
+      // Clicking Stop dismisses live caption banner and restores button
+      stopBtn.click();
+      expect(root.querySelector('#live-caption-banner')).toBeNull();
+      expect(root.querySelector('#demo-hear-before-btn')?.textContent).toContain(
+        'Hear Blind User (Before)'
+      );
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.fetch = prevFetch;
+      globalThis.Audio = prevAudio;
+      URL.createObjectURL = prevCreateObjectUrl;
+      URL.revokeObjectURL = prevRevokeObjectUrl;
+      dom.window.close();
+    }
+  });
 });
