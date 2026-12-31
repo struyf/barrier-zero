@@ -1,0 +1,25 @@
+[package]
+name = "barrier-zero"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Autonomous multimodal accessibility, localization & cognitive-friction simulator powered by the Gemini API"
+
+[dependencies]
+axum = { version = "0.7.9", features = ["macros"] }
+base64 = "0.22"
+dotenvy = "0.15"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.42", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.6.2", features = ["cors", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"

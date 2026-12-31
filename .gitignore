@@ -1,0 +1,20 @@
+# Secrets & local env (strictly excluded from Git)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Rust & Web build artifacts
+/target/
+node_modules/
+/web/dist/
+/dist/
+
+# Local agent scratch & OS files
+.agy-prompt-overflow*.md
+/logs/
+.DS_Store
+Thumbs.db
