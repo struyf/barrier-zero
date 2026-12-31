@@ -38,6 +38,12 @@ function formatDuration(ms: number | null): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function cleanCompletedSummary(headline: string | null, fallback: string): string {
+  const raw = (headline ?? '').trim();
+  if (!raw) return fallback;
+  return raw.replace(/^(Verified Resolved|Verified Improved|Partial Patch)\s*·\s*/i, '').trim() || fallback;
+}
+
 function stageIcon(status: QuickDemoStageState['status']): string {
   switch (status) {
     case 'done':
@@ -161,21 +167,27 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
         let leadBadge = '';
         let summaryText = '';
         if (demo.phase === 'running') {
-          leadBadge = `<span class="metric-pill focus persona-pulse">Running ${Math.min(completedCount + 1, demo.stages.length)}/${demo.stages.length}</span>`;
+          leadBadge = `<span class="metric-pill focus persona-pulse stage-status-verdict">Running ${Math.min(completedCount + 1, demo.stages.length)}/${demo.stages.length}</span>`;
           summaryText = activeStage?.detail ?? activeStage?.label ?? 'Simulating…';
         } else if (demo.phase === 'completed') {
           if (isResolved) {
-            leadBadge = `<span class="metric-pill clean">Fixed &amp; Verified · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
-            summaryText = demo.proofHeadline ?? 'All barriers resolved and verified.';
+            leadBadge = `<span class="metric-pill clean stage-status-verdict">Fixed &amp; Verified · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
+            summaryText = cleanCompletedSummary(
+              demo.proofHeadline,
+              'All barriers resolved and verified.'
+            );
           } else {
-            leadBadge = `<span class="metric-pill warn">Partial Fix · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
-            summaryText = demo.proofHeadline ?? 'Patch applied — review remaining items below.';
+            leadBadge = `<span class="metric-pill warn stage-status-verdict">Partial Fix · ${escapeHtml(formatDuration(demo.totalElapsedMs))}</span>`;
+            summaryText = cleanCompletedSummary(
+              demo.proofHeadline,
+              'Patch applied — review remaining items below.'
+            );
           }
         } else if (demo.phase === 'error') {
-          leadBadge = `<span class="metric-pill critical">Halted</span>`;
+          leadBadge = `<span class="metric-pill critical stage-status-verdict">Halted</span>`;
           summaryText = demo.errorNotice?.title ?? 'Simulation halted.';
         } else if (demo.phase === 'cancelled') {
-          leadBadge = `<span class="metric-pill warn">Stopped</span>`;
+          leadBadge = `<span class="metric-pill warn stage-status-verdict">Stopped</span>`;
           summaryText = 'Simulation cancelled.';
         }
 
@@ -196,6 +208,23 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
                   <button type="button" class="btn btn-sm btn-danger" id="stop-full-demo-inline-btn">Stop</button>
                 </div>`
               : '';
+
+        if (demo.phase === 'completed') {
+          return `
+            <div class="stage-status-bar is-${barPhaseClass} is-two-row" role="status" aria-live="polite">
+              <div class="stage-status-primary">
+                <div class="stage-status-lead">
+                  ${leadBadge}
+                  <span class="stage-status-summary" title="${escapeHtml(summaryText)}">${escapeHtml(summaryText)}</span>
+                </div>
+                ${rightActionsHtml}
+              </div>
+              <ol class="stage-step-track" aria-label="Simulation progress">
+                ${stagesHtml}
+              </ol>
+            </div>
+          `;
+        }
 
         return `
           <div class="stage-status-bar is-${barPhaseClass}" role="status" aria-live="polite">

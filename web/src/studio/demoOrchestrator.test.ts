@@ -413,22 +413,63 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         'Amina · +35% Language',
       ]);
 
-      // Invite-to-action After preview card is visible before a run
+      // Invite-to-action After preview card is visible before a run with "Why a 96/100 linter fails here"
       const afterPreviewCard = root.querySelector('#after-preview-card');
       expect(afterPreviewCard).not.toBeNull();
+      expect(afterPreviewCard?.textContent).toContain('Why a 96/100 linter fails here');
       expect(afterPreviewCard?.textContent).toContain('1. Simulate:');
       expect(afterPreviewCard?.textContent).toContain('Maya tries the left page and hits real barriers');
       expect(afterPreviewCard?.textContent).toContain('2. Patch:');
       expect(afterPreviewCard?.textContent).toContain('Gemini rewrites HTML, CSS, ARIA & plain language');
       expect(afterPreviewCard?.textContent).toContain('3. Verify:');
       expect(afterPreviewCard?.textContent).toContain('The fixed page mounts here and re-tests to 0 defects');
-      expect(root.querySelector('#after-preview-cta-btn')?.textContent?.trim()).toContain(
-        'Run Maya on Civic Portal'
-      );
+      const afterPreviewCta = root.querySelector<HTMLButtonElement>('#after-preview-cta-btn')!;
+      expect(afterPreviewCta.textContent?.trim()).toContain('Run Maya on Civic Portal');
+      // Secondary outline trigger in After preview card; topbar Simulate & Fix is the single primary CTA
+      expect(afterPreviewCta.classList.contains('btn-primary-cta')).toBe(false);
+      expect(afterPreviewCta.classList.contains('after-preview-cta')).toBe(true);
 
-      // Primary CTA button exists in topbar
+      // Primary CTA button exists in topbar as the single primary button
       const ctaBtn = header?.querySelector<HTMLButtonElement>('#run-full-demo-btn');
       expect(ctaBtn).not.toBeNull();
+      expect(root.querySelectorAll('.btn-primary-cta')).toHaveLength(1);
+
+      // Default overlaysEnabled is false on initial load ("Looks Fine?" first impression), manual toggle works
+      expect(app.isOverlaysEnabled()).toBe(false);
+      const overlayBtn = root.querySelector<HTMLButtonElement>('#toggle-overlays-btn')!;
+      expect(overlayBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(overlayBtn.textContent?.trim()).toBe('Overlays: Off');
+      overlayBtn.click();
+      expect(app.isOverlaysEnabled()).toBe(true);
+      expect(overlayBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(overlayBtn.textContent?.trim()).toBe('Overlays: On');
+      overlayBtn.click();
+      expect(app.isOverlaysEnabled()).toBe(false);
+      expect(overlayBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(overlayBtn.textContent?.trim()).toBe('Overlays: Off');
+
+      // Before stage header displays crisp green Static Linter score pill alongside muted/amber hidden barriers pill
+      const nineBarrierSnap: ProbeSnapshot = {
+        ...BEFORE_SNAP,
+        defects: Array.from({ length: 9 }, (_, idx) => ({
+          kind: 'small_touch_target' as const,
+          severity: 'medium' as const,
+          node_id: `bz-${idx + 1}`,
+          detail: `Barrier ${idx + 1}`,
+        })),
+      };
+      (
+        app as unknown as {
+          renderStageTelemetry: (slot: 'before' | 'after', snap: ProbeSnapshot) => void;
+        }
+      ).renderStageTelemetry('before', nineBarrierSnap);
+      const beforeMeta = root.querySelector('#meta-before')!;
+      const linterPill = beforeMeta.querySelector('.linter-score-pill')!;
+      const barrierPill = beforeMeta.querySelector('.hidden-barriers-pill')!;
+      expect(linterPill.textContent?.trim()).toBe('Static Linter: 96/100 ✓');
+      expect(linterPill.classList.contains('clean')).toBe(true);
+      expect(barrierPill.textContent?.trim()).toBe('9 hidden barriers');
+      expect(barrierPill.classList.contains('warn')).toBe(true);
 
       // Side-by-side Before and After iframes appear before the 3-tab bottom drawer,
       // and live caption slot sits right above the split stage
@@ -888,13 +929,13 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       ];
       (app as unknown as { targets: typeof mockTargets }).targets = mockTargets;
 
-      const mountedModes: Array<{ slot: string; mode: string }> = [];
-      const mockBeforeMount = vi.fn(async (_html: string, mode: string) => {
-        mountedModes.push({ slot: 'before', mode });
+      const mountedModes: Array<{ slot: string; mode: string; showOverlays: boolean }> = [];
+      const mockBeforeMount = vi.fn(async (_html: string, mode: string, showOverlays: boolean) => {
+        mountedModes.push({ slot: 'before', mode, showOverlays });
         return { ...BEFORE_SNAP, viewport_mode: mode as ProbeSnapshot['viewport_mode'] };
       });
-      const mockAfterMount = vi.fn(async (_html: string, mode: string) => {
-        mountedModes.push({ slot: 'after', mode });
+      const mockAfterMount = vi.fn(async (_html: string, mode: string, showOverlays: boolean) => {
+        mountedModes.push({ slot: 'after', mode, showOverlays });
         return {
           ...AFTER_SNAP,
           viewport_mode: mode as ProbeSnapshot['viewport_mode'],
@@ -906,9 +947,14 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       (app as unknown as { afterBridge: { mountHtml: typeof mockAfterMount } }).afterBridge.mountHtml =
         mockAfterMount;
 
-      // 1. Switch to Transit Kiosk -> resets viewport to zoom_200 (Arthur)
+      // 1. Switch to Transit Kiosk -> resets viewport to zoom_200 (Arthur), clean overlays=false, 98/100 linter pill
       await app.selectTargetById('transit-kiosk');
       expect(app.getViewportMode()).toBe('zoom_200');
+      expect(app.isOverlaysEnabled()).toBe(false);
+      expect(root.querySelector('#meta-before')?.textContent).toContain('Static Linter: 98/100 ✓');
+      expect(root.querySelector('#after-preview-card')?.textContent).toContain(
+        'Why a 98/100 linter fails here'
+      );
       expect(root.querySelector<HTMLElement>('#frame-before')?.dataset.mode).toBe('zoom_200');
       expect(root.querySelector<HTMLElement>('#frame-after')?.dataset.mode).toBe('zoom_200');
       expect(
@@ -917,15 +963,21 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
           ?.getAttribute('aria-pressed')
       ).toBe('true');
 
-      // Simulate stale remediated After stage and Code Diff tab left over from Transit Kiosk
+      // Simulate stale remediated After stage, enabled overlays, and Code Diff tab left over from Transit Kiosk
+      app.setOverlays(true);
       (app as unknown as { afterIsPlaceholder: boolean }).afterIsPlaceholder = false;
       app.setDrawerTab('diff');
       expect(app.getActiveDrawerTab()).toBe('diff');
 
       // 2. Switch to Shift Roster -> MUST reset viewport from zoom_200 to i18n_expand_35 (Amina)
-      // and clear stale After stage + drawer tab state
+      // and clear stale After stage + drawer tab state + reset overlays to false + show 94/100 linter pill
       await app.selectTargetById('shift-roster');
       expect(app.getViewportMode()).toBe('i18n_expand_35');
+      expect(app.isOverlaysEnabled()).toBe(false);
+      expect(root.querySelector('#meta-before')?.textContent).toContain('Static Linter: 94/100 ✓');
+      expect(root.querySelector('#after-preview-card')?.textContent).toContain(
+        'Why a 94/100 linter fails here'
+      );
       expect(root.querySelector<HTMLElement>('#frame-before')?.dataset.mode).toBe('i18n_expand_35');
       expect(root.querySelector<HTMLElement>('#frame-after')?.dataset.mode).toBe('i18n_expand_35');
       expect(
@@ -946,8 +998,8 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         'Run Amina on Shift Roster'
       );
       expect(mountedModes.slice(-2)).toEqual([
-        { slot: 'before', mode: 'i18n_expand_35' },
-        { slot: 'after', mode: 'i18n_expand_35' },
+        { slot: 'before', mode: 'i18n_expand_35', showOverlays: false },
+        { slot: 'after', mode: 'i18n_expand_35', showOverlays: false },
       ]);
 
       // 3. Switch back to Civic Portal -> resets viewport to desktop (Maya)
@@ -959,6 +1011,91 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
           .querySelector<HTMLButtonElement>('[data-vp-mode="desktop"]')
           ?.getAttribute('aria-pressed')
       ).toBe('true');
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      dom.window.close();
+    }
+  });
+
+  it('auto-enables overlays when Simulate & Fix or a persona run starts and renders unwrapped 1280px completed status bar', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      expect(app.isOverlaysEnabled()).toBe(false);
+
+      // Stub before snapshot & abort signal so starting persona auto-enables overlays cleanly
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: { lastSnapshot: ProbeSnapshot | null; setOverlays: (v: boolean) => void };
+        }
+      ).beforeBridge;
+      const overlaySpy = vi.spyOn(beforeBridge, 'setOverlays');
+      beforeBridge.lastSnapshot = BEFORE_SNAP;
+
+      const abortCtrl = new AbortController();
+      abortCtrl.abort();
+      await app.runPersona('before', { externalSignal: abortCtrl.signal });
+      expect(app.isOverlaysEnabled()).toBe(true);
+      expect(overlaySpy).toHaveBeenCalledWith(true);
+      expect(root.querySelector('#toggle-overlays-btn')?.textContent?.trim()).toBe('Overlays: On');
+      expect(root.querySelector('#toggle-overlays-btn')?.getAttribute('aria-pressed')).toBe('true');
+
+      // Reset overlays off, verify runFullClosedLoopDemo also auto-enables overlays
+      app.setOverlays(false);
+      expect(app.isOverlaysEnabled()).toBe(false);
+      const runProbeSpy = vi
+        .spyOn(
+          (app as unknown as { beforeBridge: { runProbe: () => Promise<ProbeSnapshot> } })
+            .beforeBridge,
+          'runProbe'
+        )
+        .mockRejectedValue(new DOMException('Aborted', 'AbortError'));
+      await app.runFullClosedLoopDemo();
+      expect(app.isOverlaysEnabled()).toBe(true);
+      expect(runProbeSpy).toHaveBeenCalled();
+
+      // Verify completed status bar layout prevents 2-line verdict pill wrap and strips redundant headline prefix
+      const completedState: QuickDemoState = {
+        ...createInitialQuickDemoState(),
+        phase: 'completed',
+        totalElapsedMs: 47000,
+        proofHeadline: 'Verified Resolved · 9 → 0 defects & persona reached goal cleanly',
+        summaryMetrics: {
+          ...createInitialQuickDemoState().summaryMetrics,
+          resolved: true,
+        },
+      };
+      const html = renderQuickDemoPanelMarkup({
+        demo: completedState,
+        activeTargetTitle: 'Municipal Housing & Utility Assistance Portal',
+        selectedPersonaLabel: 'Maya',
+        canRunDemo: true,
+        geminiKeyConfigured: true,
+        globalNotice: null,
+        hasMountedAfterPatch: true,
+      });
+      const barDom = new JSDOM(html);
+      const bar = barDom.window.document.querySelector('.stage-status-bar')!;
+      const verdictPill = bar.querySelector('.stage-status-verdict')!;
+      const summary = bar.querySelector('.stage-status-summary')!;
+      expect(bar.classList.contains('is-two-row')).toBe(true);
+      expect(bar.querySelector('.stage-status-primary')).not.toBeNull();
+      expect(verdictPill.textContent?.trim()).toBe('Fixed & Verified · 47.0s');
+      expect(summary.textContent?.trim()).toBe('9 → 0 defects & persona reached goal cleanly');
 
       app.destroy();
     } finally {

@@ -150,7 +150,7 @@ function formatKb(bytes: number): string {
 export class StudioApp {
   private readonly root: HTMLElement;
   private viewportMode: ViewportMode = 'desktop';
-  private showOverlays = true;
+  private overlaysEnabled = false;
   private showManualControls = false;
   private afterIsPlaceholder = true;
   private activeDrawerTab: DrawerTab = 'agent';
@@ -300,6 +300,7 @@ export class StudioApp {
     this.quickDemoState = createInitialQuickDemoState();
     this.selectedPersona = found.default_persona;
     this.afterIsPlaceholder = true;
+    this.setOverlays(false);
     this.triageSlot = 'before';
     this.personaSlot = 'before';
     this.setInspectorSlot('before');
@@ -315,6 +316,7 @@ export class StudioApp {
     this.renderAfterPreviewCard();
     this.renderViewportThoughtPills();
     this.updateStageSubtitles(found.title, 'Waiting for patch');
+    this.renderBeforeBootTelemetry();
     this.renderAfterPlaceholderTelemetry();
 
     // Wait one animation frame so viewport container dimensions settle before mounting & probing
@@ -340,7 +342,7 @@ export class StudioApp {
       html,
       byte_len: utf8ByteLength(html),
     };
-    const snap = await this.beforeBridge.mountHtml(html, this.viewportMode, this.showOverlays);
+    const snap = await this.beforeBridge.mountHtml(html, this.viewportMode, this.overlaysEnabled);
     this.pushLog(
       'before',
       'PROBE',
@@ -368,7 +370,7 @@ export class StudioApp {
     options: { isPlaceholder?: boolean } = {}
   ): Promise<ProbeSnapshot> {
     this.afterIsPlaceholder = Boolean(options.isPlaceholder);
-    const snap = await this.afterBridge.mountHtml(html, this.viewportMode, this.showOverlays);
+    const snap = await this.afterBridge.mountHtml(html, this.viewportMode, this.overlaysEnabled);
     if (!options.isPlaceholder && isAwaitingRemediationSnapshot(snap)) {
       this.afterIsPlaceholder = true;
     }
@@ -488,6 +490,9 @@ export class StudioApp {
     }
 
     this.cancelActiveRuns();
+    if (!this.overlaysEnabled) {
+      this.setOverlays(true);
+    }
     const token = ++this.runToken;
     const controller = new AbortController();
     this.quickDemoAbortController = controller;
@@ -708,6 +713,9 @@ export class StudioApp {
     }
 
     this.cancelActiveRuns();
+    if (!this.overlaysEnabled) {
+      this.setOverlays(true);
+    }
     const token = ++this.runToken;
     const controller = new AbortController();
     this.remediationAbortController = controller;
@@ -830,6 +838,9 @@ export class StudioApp {
   async reverifyAfterStage(): Promise<void> {
     if (!this.getSnapshot('after')) return;
     this.cancelActiveRuns();
+    if (!this.overlaysEnabled) {
+      this.setOverlays(true);
+    }
     const token = ++this.runToken;
     const controller = new AbortController();
     this.remediationAbortController = controller;
@@ -942,6 +953,10 @@ export class StudioApp {
       this.stopPersonaRun();
     }
 
+    if (!this.overlaysEnabled) {
+      this.setOverlays(true);
+    }
+
     const existing = this.personaState[slot];
     const shouldReset =
       options.resetBeforeRun !== false &&
@@ -986,6 +1001,10 @@ export class StudioApp {
   async stepPersonaOnce(slot: StageSlot): Promise<PersonaSessionState> {
     if (this.isPersonaRunning()) {
       return this.personaState[slot];
+    }
+
+    if (!this.overlaysEnabled) {
+      this.setOverlays(true);
     }
 
     this.personaSlot = slot;
@@ -1154,6 +1173,17 @@ export class StudioApp {
     });
   }
 
+  private renderBeforeBootTelemetry(): void {
+    const metaEl = this.root.querySelector<HTMLElement>('#meta-before');
+    if (!metaEl) return;
+    const score = this.activeTarget.naive_linter_score;
+    const linterPill =
+      score !== null
+        ? `<span class="metric-pill clean linter-score-pill" data-linter-score="${score}" title="Score from traditional static HTML/ARIA tag checks">Static Linter: ${score}/100 ✓</span>`
+        : '';
+    metaEl.innerHTML = `${linterPill}<span class="metric-pill">Scanning…</span>`;
+  }
+
   private renderAfterPlaceholderTelemetry(): void {
     const metaEl = this.root.querySelector<HTMLElement>('#meta-after');
     if (metaEl) {
@@ -1247,8 +1277,12 @@ export class StudioApp {
     this.announce('Re-probed Before and After stages');
   }
 
+  isOverlaysEnabled(): boolean {
+    return this.overlaysEnabled;
+  }
+
   setOverlays(enabled: boolean): void {
-    this.showOverlays = enabled;
+    this.overlaysEnabled = enabled;
     const btn = this.root.querySelector<HTMLButtonElement>('#toggle-overlays-btn');
     if (btn) {
       btn.setAttribute('aria-pressed', String(enabled));
@@ -1256,6 +1290,10 @@ export class StudioApp {
     }
     this.beforeBridge.setOverlays(enabled);
     this.afterBridge.setOverlays(enabled);
+    const beforeSnap = this.beforeBridge.snapshot;
+    if (beforeSnap) {
+      this.renderStageTelemetry('before', beforeSnap);
+    }
   }
 
   setManualControls(visible: boolean): void {
@@ -1467,7 +1505,7 @@ export class StudioApp {
                   aria-expanded="false"
                   title="Show or hide manual keyboard and click controls below both viewports"
                 >Manual Controls</button>
-                <button type="button" id="toggle-overlays-btn" class="btn btn-sm" aria-pressed="true">Overlays: On</button>
+                <button type="button" id="toggle-overlays-btn" class="btn btn-sm" aria-pressed="${this.overlaysEnabled}">${this.overlaysEnabled ? 'Overlays: On' : 'Overlays: Off'}</button>
                 <button type="button" id="reprobe-btn" class="btn btn-sm">Re-Scan</button>
               </div>
             </div>
@@ -1755,6 +1793,7 @@ export class StudioApp {
       this.quickDemoState = createInitialQuickDemoState();
       this.selectedPersona = 'maya';
       this.afterIsPlaceholder = true;
+      this.setOverlays(false);
       this.triageSlot = 'before';
       this.personaSlot = 'before';
       this.setInspectorSlot('before');
@@ -1840,6 +1879,7 @@ export class StudioApp {
       this.globalNotice = null;
       this.quickDemoState = createInitialQuickDemoState();
       this.afterIsPlaceholder = true;
+      this.setOverlays(false);
       this.triageSlot = 'before';
       this.personaSlot = 'before';
       this.setInspectorSlot('before');
@@ -1903,6 +1943,15 @@ export class StudioApp {
         `<button type="button" class="key-btn" data-stage-action="${k.action}" data-slot="${slot}">${escapeHtml(k.label)}</button>`
     ).join('');
 
+    const initialMetaHtml =
+      slot === 'before'
+        ? `${
+            this.activeTarget.naive_linter_score !== null
+              ? `<span class="metric-pill clean linter-score-pill" data-linter-score="${this.activeTarget.naive_linter_score}" title="Score from traditional static HTML/ARIA tag checks">Static Linter: ${this.activeTarget.naive_linter_score}/100 ✓</span>`
+              : ''
+          }<span class="metric-pill">Scanning…</span>`
+        : `<span class="metric-pill warn" data-after-placeholder-badge="true">Waiting for patch</span>`;
+
     return `
       <article class="stage-card ${slot}-card" data-stage-card="${slot}">
         <div class="stage-header">
@@ -1911,7 +1960,7 @@ export class StudioApp {
             <span class="stage-subtitle" id="stage-subtitle-${slot}"></span>
           </div>
           <div class="stage-meta-pills" id="meta-${slot}">
-            <span class="metric-pill">Booting probe…</span>
+            ${initialMetaHtml}
           </div>
         </div>
 
@@ -2012,7 +2061,7 @@ export class StudioApp {
     });
 
     this.mustQuery<HTMLButtonElement>('#toggle-overlays-btn').addEventListener('click', () => {
-      this.setOverlays(!this.showOverlays);
+      this.setOverlays(!this.overlaysEnabled);
     });
 
     this.mustQuery<HTMLButtonElement>('#reprobe-btn').addEventListener('click', () => {
@@ -2154,20 +2203,47 @@ export class StudioApp {
     const critCount = snap.defects.filter((d) => d.severity === 'critical' || d.severity === 'high').length;
     const totalDefects = snap.defects.length;
 
-    const defectClass = totalDefects === 0 ? 'clean' : critCount > 0 ? 'critical' : 'warn';
-    const trapPill = snap.modal_trap_detected
-      ? `<span class="metric-pill critical">FOCUS TRAP</span>`
-      : '';
-    const focusPill = snap.active_node_id
-      ? `<span class="metric-pill focus">Focus: ${escapeHtml(snap.active_node_id)}</span>`
-      : `<span class="metric-pill">Focus: none</span>`;
+    if (slot === 'before') {
+      const score = this.activeTarget.naive_linter_score;
+      const linterPill =
+        score !== null
+          ? `<span class="metric-pill clean linter-score-pill" data-linter-score="${score}" title="Score from traditional static HTML/ARIA tag checks">Static Linter: ${score}/100 ✓</span>`
+          : '';
+      const barrierClass = totalDefects === 0 ? 'clean' : 'warn';
+      const barrierLabel = `${totalDefects} ${totalDefects === 1 ? 'hidden barrier' : 'hidden barriers'}`;
+      const barrierPill = `<span class="metric-pill ${barrierClass} hidden-barriers-pill" data-hidden-barriers="${totalDefects}">${barrierLabel}</span>`;
+      const showLiveTrap =
+        snap.modal_trap_detected &&
+        (this.overlaysEnabled || this.personaState.before.steps.length > 0);
+      const trapPill = showLiveTrap
+        ? `<span class="metric-pill critical">FOCUS TRAP</span>`
+        : '';
+      const focusPill = snap.active_node_id
+        ? `<span class="metric-pill focus">Focus: ${escapeHtml(snap.active_node_id)}</span>`
+        : '';
 
-    metaEl.innerHTML = `
-      <span class="metric-pill">${snap.viewport_width}×${snap.viewport_height}</span>
-      <span class="metric-pill ${defectClass}">${totalDefects} ${totalDefects === 1 ? 'defect' : 'defects'}</span>
-      ${trapPill}
-      ${focusPill}
-    `;
+      metaEl.innerHTML = `
+        ${linterPill}
+        ${barrierPill}
+        ${trapPill}
+        ${focusPill}
+      `;
+    } else {
+      const defectClass = totalDefects === 0 ? 'clean' : critCount > 0 ? 'critical' : 'warn';
+      const trapPill = snap.modal_trap_detected
+        ? `<span class="metric-pill critical">FOCUS TRAP</span>`
+        : '';
+      const focusPill = snap.active_node_id
+        ? `<span class="metric-pill focus">Focus: ${escapeHtml(snap.active_node_id)}</span>`
+        : `<span class="metric-pill">Focus: none</span>`;
+
+      metaEl.innerHTML = `
+        <span class="metric-pill">${snap.viewport_width}×${snap.viewport_height}</span>
+        <span class="metric-pill ${defectClass}">${totalDefects} ${totalDefects === 1 ? 'defect' : 'defects'}</span>
+        ${trapPill}
+        ${focusPill}
+      `;
+    }
 
     // Populate CLICK_ID dropdown with probed nodes
     const prevValue = select.value;
@@ -2313,7 +2389,7 @@ export class StudioApp {
             <div class="log-row">
               <span class="mono" style="color:var(--text-muted)">${escapeHtml(entry.timestamp)}</span>
               <span class="slot-badge ${entry.slot}">${entry.slot}</span>
-              <span class="mono" style="color:#7dd3fc">${escapeHtml(entry.action)}</span>
+              <span class="mono" style="color:var(--text-primary)">${escapeHtml(entry.action)}</span>
               <span>${escapeHtml(entry.effect)}</span>
               <span class="mono" style="color:var(--text-secondary)">${entry.active_node_id ? `→ ${escapeHtml(entry.active_node_id)}` : ''}</span>
             </div>
@@ -2624,14 +2700,19 @@ export class StudioApp {
           : '';
     const step3Class = running && activeStage === 'verify' ? ' is-active' : '';
 
+    const linterScore = this.activeTarget.naive_linter_score;
+    const previewHeading =
+      linterScore !== null
+        ? `Why a ${linterScore}/100 linter fails here`
+        : 'Why static linters miss real barriers';
+
     overlay.hidden = false;
     overlay.innerHTML = `
       <div class="after-preview-card" id="after-preview-card">
         <div class="after-preview-eyebrow">
-          <span class="after-preview-dot" aria-hidden="true"></span>
-          <span>Live Repaired Stage</span>
+          <span>After · Live Repaired Stage</span>
         </div>
-        <h2 class="after-preview-heading">See the fix verified side by side</h2>
+        <h2 class="after-preview-heading">${escapeHtml(previewHeading)}</h2>
         <ol class="after-preview-steps">
           <li class="after-preview-step${step1Class}">
             <span class="after-step-num mono" aria-hidden="true">1</span>
@@ -2658,7 +2739,7 @@ export class StudioApp {
         <div class="after-preview-cta-wrap">
           <button
             type="button"
-            class="btn-primary-cta after-preview-cta"
+            class="btn after-preview-cta"
             id="after-preview-cta-btn"
             ${running ? 'disabled' : ''}
           >
