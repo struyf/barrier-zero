@@ -1357,7 +1357,16 @@
         }
       } else if (action === 'ESCAPE') {
         const modalBefore = findActiveModal();
-        const target = prevEl && prevEl !== doc.documentElement ? prevEl : doc.body;
+        const prevInsideModal = Boolean(
+          modalBefore && prevEl && (prevEl === modalBefore || modalBefore.contains(prevEl))
+        );
+        const target = modalBefore
+          ? prevInsideModal
+            ? prevEl
+            : modalBefore
+          : prevEl && prevEl !== doc.documentElement
+            ? prevEl
+            : doc.body;
         const notPrevented = target ? dispatchKey(target, 'Escape', 'Escape', false) : true;
         if (notPrevented && modalBefore && modalBefore.tagName === 'DIALOG' && typeof modalBefore.close === 'function') {
           modalBefore.close();

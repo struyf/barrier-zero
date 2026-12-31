@@ -399,10 +399,31 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       expect(headerText).not.toContain('0 output tokens');
       expect(headerText).not.toContain('DOM Physics Probe');
 
-      // 3-second clarity strip directly beneath slim topbar
+      // 3-second clarity strip directly beneath slim topbar with above-the-fold personas
       const clarityStrip = root.querySelector('#clarity-strip');
-      expect(clarityStrip?.textContent?.trim()).toBe(
-        'Watch AI test your UI as a blind, low-vision, or non-native user — then auto-patch the code and verify the fix.'
+      expect(clarityStrip?.querySelector('.clarity-strip-text')?.textContent?.trim()).toBe(
+        'AI tests your website as a blind, low-vision, or non-native user — then patches the code live.'
+      );
+      const clarityPills = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('[data-clarity-persona-id]')
+      ).map((btn) => btn.textContent?.trim());
+      expect(clarityPills).toEqual([
+        'Maya · Blind/Keyboard',
+        'Arthur · 200% Zoom',
+        'Amina · +35% Language',
+      ]);
+
+      // Invite-to-action After preview card is visible before a run
+      const afterPreviewCard = root.querySelector('#after-preview-card');
+      expect(afterPreviewCard).not.toBeNull();
+      expect(afterPreviewCard?.textContent).toContain('1. Simulate:');
+      expect(afterPreviewCard?.textContent).toContain('Maya tries the left page and hits real barriers');
+      expect(afterPreviewCard?.textContent).toContain('2. Patch:');
+      expect(afterPreviewCard?.textContent).toContain('Gemini rewrites HTML, CSS, ARIA & plain language');
+      expect(afterPreviewCard?.textContent).toContain('3. Verify:');
+      expect(afterPreviewCard?.textContent).toContain('The fixed page mounts here and re-tests to 0 defects');
+      expect(root.querySelector('#after-preview-cta-btn')?.textContent?.trim()).toContain(
+        'Run Maya on Civic Portal'
       );
 
       // Primary CTA button exists in topbar
@@ -630,6 +651,192 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       globalThis.Audio = prevAudio;
       URL.createObjectURL = prevCreateObjectUrl;
       URL.revokeObjectURL = prevRevokeObjectUrl;
+      dom.window.close();
+    }
+  });
+
+  it('syncs above-the-fold clarity personas with bottom panel, triggers Simulate & Fix from After preview CTA, and renders live thought pills on active viewport', () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      // 1. Clicking Arthur in the top clarity strip syncs the bottom persona panel and After preview card
+      const arthurTopPill = root.querySelector<HTMLButtonElement>(
+        '[data-clarity-persona-id="arthur"]'
+      )!;
+      arthurTopPill.click();
+      expect(arthurTopPill.getAttribute('aria-pressed')).toBe('true');
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('[data-persona-id="arthur"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('true');
+      expect(root.querySelector('#after-preview-card')?.textContent).toContain(
+        'Arthur tries the left page and hits real barriers'
+      );
+      expect(root.querySelector('#after-preview-cta-btn')?.textContent).toContain(
+        'Run Arthur on Civic Portal'
+      );
+
+      // Clicking Amina in the bottom persona panel syncs back up to the top clarity strip
+      const aminaBottomCard = root.querySelector<HTMLButtonElement>('[data-persona-id="amina"]')!;
+      aminaBottomCard.click();
+      expect(
+        root
+          .querySelector<HTMLButtonElement>('[data-clarity-persona-id="amina"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('true');
+      expect(root.querySelector('#after-preview-cta-btn')?.textContent).toContain(
+        'Run Amina on Civic Portal'
+      );
+
+      // 2. Clicking the inline CTA button in the After preview card triggers runFullClosedLoopDemo
+      const demoSpy = vi
+        .spyOn(app, 'runFullClosedLoopDemo')
+        .mockResolvedValue(createInitialQuickDemoState());
+      root.querySelector<HTMLButtonElement>('#after-preview-cta-btn')!.click();
+      expect(demoSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Thought pills are hidden when idle
+      const beforePill = root.querySelector<HTMLElement>('#thought-pill-before')!;
+      const afterPill = root.querySelector<HTMLElement>('#thought-pill-after')!;
+      expect(beforePill.hidden).toBe(true);
+      expect(afterPill.hidden).toBe(true);
+
+      // 4. While Before persona is running, floating dark pill appears on Before viewport with step & persona_thought
+      (
+        app as unknown as {
+          personaState: Record<'before' | 'after', ReturnType<typeof createInitialPersonaSession>>;
+        }
+      ).personaState.before = {
+        ...createInitialPersonaSession('amina', 6),
+        status: 'running',
+        current_step: 2,
+        steps: [
+          {
+            step_index: 2,
+            max_steps: 6,
+            timestamp: '22:00:00',
+            slot: 'before',
+            persona_id: 'amina',
+            interaction_id: 'v1_turn_2',
+            previous_interaction_id: 'v1_turn_1',
+            model: 'gemini-helium',
+            latency_ms: 280,
+            action: 'ESCAPE',
+            target_node_id: null,
+            persona_thought: 'Pressing Escape to close the modal so I can reach the submit button.',
+            spoken_screen_reader: 'Dialog open.',
+            barrier_summary: null,
+            dom_effect: 'Escape failed',
+            previous_node_id: 'bz-3',
+            active_node_id: 'bz-3',
+            modal_trap_detected: true,
+            defect_count: 3,
+            usage: {
+              total_tokens: 200,
+              total_input_tokens: 150,
+              total_cached_tokens: 0,
+              total_output_tokens: 50,
+              total_thought_tokens: 10,
+            },
+          },
+        ],
+      };
+      (app as unknown as { renderPersonaPanel: () => void }).renderPersonaPanel();
+
+      expect(beforePill.hidden).toBe(false);
+      expect(beforePill.textContent).toContain('Amina · Step 2/6');
+      expect(beforePill.textContent).toContain(
+        'Pressing Escape to close the modal so I can reach the submit button.'
+      );
+      expect(afterPill.hidden).toBe(true);
+
+      // 5. When Simulate & Fix moves to After verification, thought pill moves to After viewport
+      (
+        app as unknown as {
+          personaState: Record<'before' | 'after', ReturnType<typeof createInitialPersonaSession>>;
+        }
+      ).personaState.before = {
+        ...createInitialPersonaSession('amina', 6),
+        status: 'blocked',
+        current_step: 2,
+      };
+      (
+        app as unknown as {
+          personaState: Record<'before' | 'after', ReturnType<typeof createInitialPersonaSession>>;
+        }
+      ).personaState.after = {
+        ...createInitialPersonaSession('amina', 6),
+        status: 'running',
+        current_step: 1,
+        steps: [
+          {
+            step_index: 1,
+            max_steps: 6,
+            timestamp: '22:00:05',
+            slot: 'after',
+            persona_id: 'amina',
+            interaction_id: 'v1_after_1',
+            previous_interaction_id: null,
+            model: 'gemini-helium',
+            latency_ms: 210,
+            action: 'TAB',
+            target_node_id: null,
+            persona_thought: 'Tabbing through the repaired page — every label is clear now.',
+            spoken_screen_reader: 'Button, Submit Application.',
+            barrier_summary: null,
+            dom_effect: 'Focused submit button',
+            previous_node_id: null,
+            active_node_id: 'bz-5',
+            modal_trap_detected: false,
+            defect_count: 0,
+            usage: {
+              total_tokens: 180,
+              total_input_tokens: 140,
+              total_cached_tokens: 0,
+              total_output_tokens: 40,
+              total_thought_tokens: 5,
+            },
+          },
+        ],
+      };
+      (app as unknown as { afterIsPlaceholder: boolean }).afterIsPlaceholder = false;
+      (app as unknown as { renderAfterPreviewCard: () => void }).renderAfterPreviewCard();
+      (app as unknown as { renderPersonaPanel: () => void }).renderPersonaPanel();
+
+      expect(root.querySelector<HTMLElement>('#after-preview-overlay')?.hidden).toBe(true);
+      expect(beforePill.hidden).toBe(true);
+      expect(afterPill.hidden).toBe(false);
+      expect(afterPill.textContent).toContain('Amina · Step 1/6');
+      expect(afterPill.textContent).toContain(
+        'Tabbing through the repaired page — every label is clear now.'
+      );
+
+      // 6. Once run finishes (goal_reached), both pills hide cleanly
+      (
+        app as unknown as {
+          personaState: Record<'before' | 'after', ReturnType<typeof createInitialPersonaSession>>;
+        }
+      ).personaState.after.status = 'goal_reached';
+      (app as unknown as { renderPersonaPanel: () => void }).renderPersonaPanel();
+      expect(beforePill.hidden).toBe(true);
+      expect(afterPill.hidden).toBe(true);
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
       dom.window.close();
     }
   });

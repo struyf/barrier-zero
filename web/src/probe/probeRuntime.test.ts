@@ -395,4 +395,57 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     expect(escRes.modal_trap_detected).toBe(true);
     expect(escRes.snapshot.defects.some((d) => d.kind === 'focus_trap')).toBe(true);
   });
+
+  it('dispatches bubbling ESCAPE on open modal element when document.activeElement is document.body', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <button id="open-btn" type="button" style="background:#1d4ed8;color:#ffffff;">Open Help</button>
+      <div id="help-dialog" role="dialog" aria-modal="true" class="modal open" style="position:fixed;inset:0;background:rgba(0,0,0,0.5);">
+        <div style="background:#ffffff;color:#0f172a;padding:16px;">
+          <h2 id="help-title">Document Help</h2>
+          <button id="close-help" type="button" aria-label="Close help dialog" style="background:#1d4ed8;color:#ffffff;">Close</button>
+        </div>
+      </div>
+      <script>
+        window.__modalSawEscape = false;
+        window.__docSawEscape = false;
+        const dialog = document.getElementById('help-dialog');
+        dialog.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') {
+            window.__modalSawEscape = true;
+            dialog.classList.remove('open');
+            dialog.hidden = true;
+          }
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') {
+            window.__docSawEscape = true;
+          }
+        });
+      </script>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true });
+    const win = dom.window as unknown as Window & {
+      __modalSawEscape?: boolean;
+      __docSawEscape?: boolean;
+    };
+    const doc = dom.window.document;
+
+    // Ensure activeElement is document.body (outside the modal element)
+    doc.body.focus();
+    expect(doc.activeElement).toBe(doc.body);
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'desktop' });
+    const beforeEsc = probe.runProbe();
+    expect(beforeEsc.modal_trap_detected).toBe(false);
+
+    const escRes = probe.executeAction('ESCAPE');
+    expect(escRes.ok).toBe(true);
+    expect(win.__modalSawEscape).toBe(true);
+    expect(win.__docSawEscape).toBe(true);
+    expect(doc.getElementById('help-dialog')!.hidden).toBe(true);
+    expect(escRes.modal_trap_detected).toBe(false);
+    expect(escRes.snapshot.defects.some((d) => d.kind === 'focus_trap')).toBe(false);
+    expect(escRes.effect.toLowerCase()).toContain('successfully dismissed');
+  });
 });

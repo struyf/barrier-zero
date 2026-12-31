@@ -326,7 +326,8 @@ pub fn remediation_system_instruction() -> String {
      that resolves every human accessibility, keyboard, responsive physics, contrast, and plain-language barrier detected in the target web app.\n\n\
      MANDATORY REMEDIATION REQUIREMENTS:\n\
      1. KEYBOARD & FOCUS TRAPS: Ensure every modal/dialog uses `role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"...\"`, \
-        dismisses reliably on `Escape`, provides a visible keyboard-focusable labeled close `<button type=\"button\" aria-label=\"Close ...\">` (with visible `×` or `Close`), \
+        dismisses reliably on `Escape` by attaching the `Escape` `keydown` dismissal handler on `document` (not only on the modal element) so `Escape` works regardless of which element has focus, \
+        provides a visible keyboard-focusable labeled close `<button type=\"button\" aria-label=\"Close ...\">` (with visible `×` or `Close`), \
         cycles focus cleanly inside the open modal without blocking Escape, and restores focus to the trigger control on close.\n\
      2. SEMANTIC INTERACTIVE ROLES & ARIA: Replace clickable non-semantic `<div onclick>` or `<span>` controls with native `<button type=\"button\">` \
         (or add proper `role=\"switch\"`, `aria-checked=\"true|false\"`, `tabindex=\"0\"`, and `Enter`/`Space` keydown activation). \
@@ -1768,6 +1769,7 @@ mod tests {
         assert!(sys.contains("multi-line"));
         assert!(sys.contains("indentation"));
         assert!(sys.contains("NEVER minify"));
+        assert!(sys.contains("on `document` (not only on the modal element)"));
     }
 
     #[test]

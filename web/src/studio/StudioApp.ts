@@ -89,6 +89,24 @@ const TARGET_SHORT_LABELS: Record<string, string> = {
   'shift-roster': 'Shift Roster',
 };
 
+const CLARITY_PERSONA_PILLS: ReadonlyArray<{ id: PersonaId; label: string; title: string }> = [
+  {
+    id: 'maya',
+    label: 'Maya · Blind/Keyboard',
+    title: 'Blind & keyboard-only screen-reader user (Desktop)',
+  },
+  {
+    id: 'arthur',
+    label: 'Arthur · 200% Zoom',
+    title: 'Low-vision 200% zoom & 360px compact viewport user',
+  },
+  {
+    id: 'amina',
+    label: 'Amina · +35% Language',
+    title: '+35% localized text expansion & plain-language user',
+  },
+];
+
 const KEY_ACTIONS: ReadonlyArray<{ action: ProbeActionType; label: string }> = [
   { action: 'TAB', label: 'Tab' },
   { action: 'SHIFT_TAB', label: 'Shift+Tab' },
@@ -134,7 +152,7 @@ export class StudioApp {
   private viewportMode: ViewportMode = 'desktop';
   private showOverlays = true;
   private showManualControls = false;
-  private afterIsPlaceholder = false;
+  private afterIsPlaceholder = true;
   private activeDrawerTab: DrawerTab = 'agent';
   private activeTab: InspectorTab = 'defects';
   private inspectorSlot: StageSlot = 'before';
@@ -284,6 +302,9 @@ export class StudioApp {
     this.resetTtsState();
     this.renderQuickDemoPanel();
     this.renderTargetDock();
+    this.syncClarityPersonaPills();
+    this.renderAfterPreviewCard();
+    this.renderViewportThoughtPills();
     this.updateStageSubtitles(found.title, 'Waiting for patch');
 
     const awaitingHtml = buildAwaitingRemediationHtml(found.title, found.user_goal);
@@ -348,6 +369,7 @@ export class StudioApp {
       this.afterIsPlaceholder ? 0 : snap.defects.length
     );
     this.renderStageTelemetry('after', snap);
+    this.renderAfterPreviewCard();
     this.markTriageStale('after');
     this.resetPersonaSlot('after');
     this.syncTtsTranscripts();
@@ -870,9 +892,11 @@ export class StudioApp {
   }
 
   setPersona(personaId: PersonaId): void {
-    if (this.isPersonaRunning()) return;
+    if (this.isPersonaRunning() || this.quickDemoState.phase === 'running') return;
     this.selectedPersona = personaId;
     this.resetPersonaSessions();
+    this.syncClarityPersonaPills();
+    this.renderAfterPreviewCard();
     this.renderQuickDemoPanel();
     this.announce(`Selected autonomous persona: ${PERSONA_PROFILES[personaId].name}`);
   }
@@ -1265,6 +1289,17 @@ export class StudioApp {
         >${escapeHtml(item.label)}</button>`
     ).join('');
 
+    const clarityPersonaButtons = CLARITY_PERSONA_PILLS.map(
+      (item) => `
+        <button
+          type="button"
+          class="clarity-persona-pill"
+          data-clarity-persona-id="${item.id}"
+          aria-pressed="${item.id === this.selectedPersona}"
+          title="${escapeHtml(item.title)}"
+        >${escapeHtml(item.label)}</button>`
+    ).join('');
+
     this.root.innerHTML = `
       <div class="studio-shell">
         <header class="studio-topbar">
@@ -1318,9 +1353,12 @@ export class StudioApp {
           </div>
         </header>
 
-        <div class="clarity-strip" id="clarity-strip">
-          <p class="clarity-strip-text">Watch AI test your UI as a blind, low-vision, or non-native user — then auto-patch the code and verify the fix.</p>
-        </div>
+        <section class="clarity-strip" id="clarity-strip" aria-label="Product overview and persona selector">
+          <p class="clarity-strip-text">AI tests your website as a blind, low-vision, or non-native user — then patches the code live.</p>
+          <div class="clarity-persona-pills" id="clarity-persona-pills" role="group" aria-label="Select AI test persona">
+            ${clarityPersonaButtons}
+          </div>
+        </section>
 
         <main class="studio-main">
           <section id="quick-demo-slot" class="stage-status-slot" aria-label="Simulation status"></section>
@@ -1560,6 +1598,9 @@ export class StudioApp {
 
     this.renderQuickDemoPanel();
     this.renderTargetDock();
+    this.syncClarityPersonaPills();
+    this.renderAfterPreviewCard();
+    this.renderViewportThoughtPills();
     this.syncTtsTranscripts();
     this.renderTriagePanel();
     this.renderRemediationPanel();
@@ -1814,6 +1855,19 @@ export class StudioApp {
               sandbox="allow-scripts"
               title="${escapeHtml(heading)} sandboxed viewport"
             ></iframe>
+            ${
+              slot === 'after'
+                ? `<div id="after-preview-overlay" class="after-preview-overlay" aria-label="How BarrierZero repairs this page"></div>`
+                : ''
+            }
+            <div
+              id="thought-pill-${slot}"
+              class="viewport-thought-pill"
+              data-thought-pill="${slot}"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></div>
           </div>
         </div>
 
@@ -1872,6 +1926,15 @@ export class StudioApp {
         const mode = btn.dataset.vpMode as ViewportMode | undefined;
         if (mode) {
           void this.setViewportMode(mode);
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-clarity-persona-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.clarityPersonaId as PersonaId | undefined;
+        if (id && id !== this.selectedPersona) {
+          this.setPersona(id);
         }
       });
     });
@@ -2016,6 +2079,7 @@ export class StudioApp {
       this.afterIsPlaceholder = true;
       metaEl.innerHTML = `<span class="metric-pill warn" data-after-placeholder-badge="true">Waiting for patch</span>`;
       select.innerHTML = `<option value="">Waiting for patch…</option>`;
+      this.renderAfterPreviewCard();
       return;
     }
 
@@ -2438,7 +2502,250 @@ export class StudioApp {
       });
     });
 
+    this.syncClarityPersonaPills();
+    this.renderViewportThoughtPills();
     this.updateDrawerBadges();
+  }
+
+  private shortActiveTargetLabel(): string {
+    if (this.activeTarget.id === 'local-preview') {
+      return 'Civic Portal';
+    }
+    if (TARGET_SHORT_LABELS[this.activeTarget.id]) {
+      return TARGET_SHORT_LABELS[this.activeTarget.id];
+    }
+    const clean = this.activeTarget.title.trim();
+    return clean.length > 22 ? `${clean.slice(0, 21)}…` : clean;
+  }
+
+  private syncClarityPersonaPills(): void {
+    const busy = this.isPersonaRunning() || this.quickDemoState.phase === 'running';
+    this.root.querySelectorAll<HTMLButtonElement>('[data-clarity-persona-id]').forEach((btn) => {
+      const id = btn.dataset.clarityPersonaId as PersonaId | undefined;
+      btn.setAttribute('aria-pressed', String(id === this.selectedPersona));
+      btn.disabled = busy;
+    });
+  }
+
+  private renderAfterPreviewCard(): void {
+    const overlay = this.root.querySelector<HTMLElement>('#after-preview-overlay');
+    if (!overlay) return;
+
+    if (!this.afterIsPlaceholder) {
+      overlay.hidden = true;
+      overlay.innerHTML = '';
+      return;
+    }
+
+    const personaName = PERSONA_PROFILES[this.selectedPersona].name;
+    const targetShort = this.shortActiveTargetLabel();
+    const running = this.quickDemoState.phase === 'running';
+    const activeStage = this.quickDemoState.activeStageId;
+
+    const step1Class =
+      running && (activeStage === 'probe' || activeStage === 'triage' || activeStage === 'persona_before')
+        ? ' is-active'
+        : running && (activeStage === 'patch' || activeStage === 'verify')
+          ? ' is-done'
+          : '';
+    const step2Class =
+      running && activeStage === 'patch'
+        ? ' is-active'
+        : running && activeStage === 'verify'
+          ? ' is-done'
+          : '';
+    const step3Class = running && activeStage === 'verify' ? ' is-active' : '';
+
+    overlay.hidden = false;
+    overlay.innerHTML = `
+      <div class="after-preview-card" id="after-preview-card">
+        <div class="after-preview-eyebrow">
+          <span class="after-preview-dot" aria-hidden="true"></span>
+          <span>Live Repaired Stage</span>
+        </div>
+        <h2 class="after-preview-heading">See the fix verified side by side</h2>
+        <ol class="after-preview-steps">
+          <li class="after-preview-step${step1Class}">
+            <span class="after-step-num mono" aria-hidden="true">1</span>
+            <div class="after-step-body">
+              <strong class="after-step-title">1. Simulate:</strong>
+              <span>${escapeHtml(personaName)} tries the left page and hits real barriers</span>
+            </div>
+          </li>
+          <li class="after-preview-step${step2Class}">
+            <span class="after-step-num mono" aria-hidden="true">2</span>
+            <div class="after-step-body">
+              <strong class="after-step-title">2. Patch:</strong>
+              <span>Gemini rewrites HTML, CSS, ARIA &amp; plain language</span>
+            </div>
+          </li>
+          <li class="after-preview-step${step3Class}">
+            <span class="after-step-num mono" aria-hidden="true">3</span>
+            <div class="after-step-body">
+              <strong class="after-step-title">3. Verify:</strong>
+              <span>The fixed page mounts here and re-tests to 0 defects</span>
+            </div>
+          </li>
+        </ol>
+        <div class="after-preview-cta-wrap">
+          <button
+            type="button"
+            class="btn-primary-cta after-preview-cta"
+            id="after-preview-cta-btn"
+            ${running ? 'disabled' : ''}
+          >
+            <span class="cta-icon" aria-hidden="true">${running ? '◌' : '▶'}</span>
+            <span>${running ? `Running ${escapeHtml(personaName)}…` : `Run ${escapeHtml(personaName)} on ${escapeHtml(targetShort)}`}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    overlay.querySelector<HTMLButtonElement>('#after-preview-cta-btn')?.addEventListener('click', () => {
+      void this.runFullClosedLoopDemo();
+    });
+  }
+
+  private getActiveThoughtPillData(slot: StageSlot): {
+    stepLabel: string;
+    actionLabel: string | null;
+    thought: string;
+    tone: 'focus' | 'warn' | 'clean' | 'critical';
+  } | null {
+    const personaSession = this.personaState[slot];
+    const personaName = PERSONA_PROFILES[personaSession.persona_id].name;
+
+    if (personaSession.status === 'running') {
+      const latest =
+        personaSession.steps.length > 0
+          ? personaSession.steps[personaSession.steps.length - 1]
+          : null;
+      if (latest) {
+        const actionLabel =
+          latest.action === 'CLICK_ID' && latest.target_node_id
+            ? `${latest.action} ${latest.target_node_id}`
+            : latest.action;
+        const tone =
+          latest.action === 'BLOCKED' || latest.modal_trap_detected
+            ? 'critical'
+            : latest.action === 'GOAL_REACHED'
+              ? 'clean'
+              : latest.action === 'ESCAPE'
+                ? 'warn'
+                : 'focus';
+        return {
+          stepLabel: `${personaName} · Step ${latest.step_index}/${latest.max_steps}`,
+          actionLabel,
+          thought: latest.persona_thought,
+          tone,
+        };
+      }
+      const nextStep = Math.min(personaSession.current_step + 1, personaSession.max_steps);
+      return {
+        stepLabel: `${personaName} · Step ${nextStep}/${personaSession.max_steps}`,
+        actionLabel: 'THINKING',
+        thought:
+          slot === 'before'
+            ? 'Inspecting interactive controls and planning the first action…'
+            : 'Inspecting the repaired page to verify every barrier is resolved…',
+        tone: 'focus',
+      };
+    }
+
+    if (this.quickDemoState.phase === 'running') {
+      const stage = this.quickDemoState.activeStageId;
+      const selectedName = PERSONA_PROFILES[this.selectedPersona].name;
+      if (slot === 'before' && (stage === 'probe' || stage === 'triage')) {
+        return {
+          stepLabel: stage === 'probe' ? 'Step 1/5 · Scanning' : 'Step 2/5 · Triage',
+          actionLabel: stage === 'probe' ? 'PROBE' : 'RUBRICS',
+          thought:
+            stage === 'probe'
+              ? `Scanning DOM focus order, contrast, and layout physics before ${selectedName} starts…`
+              : 'Scoring focus traps, visual clipping, screen-reader clarity, and plain language…',
+          tone: 'focus',
+        };
+      }
+      if (slot === 'before' && stage === 'persona_before') {
+        return {
+          stepLabel: `${selectedName} · Step 1/${DEFAULT_PERSONA_MAX_STEPS}`,
+          actionLabel: 'STARTING',
+          thought: 'Launching live persona test on the original page…',
+          tone: 'focus',
+        };
+      }
+      if (slot === 'after' && stage === 'patch') {
+        return {
+          stepLabel: 'Step 4/5 · Patching',
+          actionLabel: 'GEMINI',
+          thought: `Rewriting HTML, CSS, ARIA & plain language to fix the barriers ${selectedName} hit…`,
+          tone: 'warn',
+        };
+      }
+      if (slot === 'after' && stage === 'verify') {
+        return {
+          stepLabel: 'Step 5/5 · Verifying',
+          actionLabel: 'RE-TEST',
+          thought: `Re-scoring the repaired page and preparing ${selectedName} to re-test…`,
+          tone: 'clean',
+        };
+      }
+    }
+
+    if (
+      slot === 'after' &&
+      (this.remediationState.phase === 'synthesizing' ||
+        this.remediationState.phase === 'mounting' ||
+        this.remediationState.phase === 'verifying_triage' ||
+        this.remediationState.phase === 'verifying_persona')
+    ) {
+      const selectedName = PERSONA_PROFILES[this.selectedPersona].name;
+      if (this.remediationState.phase === 'synthesizing') {
+        return {
+          stepLabel: 'Patching',
+          actionLabel: 'GEMINI',
+          thought: 'Synthesizing surgical HTML, CSS, ARIA & plain-language fixes…',
+          tone: 'warn',
+        };
+      }
+      if (this.remediationState.phase === 'mounting') {
+        return {
+          stepLabel: 'Mounting',
+          actionLabel: 'LIVE DOM',
+          thought: 'Mounting the repaired webpage into the After viewport…',
+          tone: 'focus',
+        };
+      }
+      return {
+        stepLabel: 'Verifying',
+        actionLabel: 'RE-TEST',
+        thought: `Re-testing the repaired page with calibrated rubrics and ${selectedName}…`,
+        tone: 'clean',
+      };
+    }
+
+    return null;
+  }
+
+  private renderViewportThoughtPills(): void {
+    for (const slot of ['before', 'after'] as const) {
+      const pill = this.root.querySelector<HTMLElement>(`#thought-pill-${slot}`);
+      if (!pill) continue;
+      const data = this.getActiveThoughtPillData(slot);
+      if (!data) {
+        pill.hidden = true;
+        pill.innerHTML = '';
+        continue;
+      }
+      pill.hidden = false;
+      pill.className = `viewport-thought-pill tone-${data.tone}`;
+      pill.innerHTML = `
+        <span class="thought-pill-dot" aria-hidden="true"></span>
+        <span class="thought-pill-step mono">${escapeHtml(data.stepLabel)}</span>
+        ${data.actionLabel ? `<span class="thought-pill-action mono">${escapeHtml(data.actionLabel)}</span>` : ''}
+        <span class="thought-pill-text">${escapeHtml(data.thought)}</span>
+      `;
+    }
   }
 
   private revokeTtsUrls(): void {
@@ -3115,6 +3422,7 @@ export class StudioApp {
       this.announce(`Downloaded ${filename}`);
     });
 
+    this.renderViewportThoughtPills();
     this.updateDrawerBadges();
   }
 
@@ -3266,6 +3574,9 @@ export class StudioApp {
 
   private renderQuickDemoPanel(): void {
     this.updateTopbarCta();
+    this.syncClarityPersonaPills();
+    this.renderAfterPreviewCard();
+    this.renderViewportThoughtPills();
 
     const host = this.root.querySelector<HTMLElement>('#quick-demo-slot');
     if (!host) return;
