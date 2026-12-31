@@ -112,6 +112,41 @@ export interface TargetAppSummary {
   html: string;
 }
 
+export interface TargetsResponse {
+  targets: TargetAppSummary[];
+}
+
+export interface FetchTargetRequest {
+  url: string;
+}
+
+export interface FetchTargetResponse {
+  url: string;
+  title: string;
+  sanitized_html: string;
+  byte_len: number;
+}
+
+export interface ApiErrorResponse {
+  error: string;
+  code?: string;
+}
+
+export type TargetSourceKind = 'showcase' | 'custom' | 'url';
+
+export interface ActiveTargetContext {
+  id: string;
+  source: TargetSourceKind;
+  title: string;
+  category: string;
+  default_persona: 'maya' | 'arthur' | 'amina';
+  user_goal: string;
+  naive_linter_score: number | null;
+  source_url?: string;
+  byte_len: number;
+  html: string;
+}
+
 export interface StudioActionLogEntry {
   id: string;
   timestamp: string;

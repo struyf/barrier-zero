@@ -102,14 +102,17 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "dotenvy",
+ "http-body-util",
  "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

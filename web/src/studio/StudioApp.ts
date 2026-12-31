@@ -1,17 +1,30 @@
+import {
+  CUSTOM_STARTER_HTML,
+  MAX_CUSTOM_HTML_BYTES,
+  TargetApiError,
+  buildAwaitingRemediationHtml,
+  fetchExternalTarget,
+  fetchShowcaseTargets,
+  utf8ByteLength,
+  validateCustomHtmlInput,
+} from '../api/targetsClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
 import type {
   ActionExecutionResult,
+  ActiveTargetContext,
   HealthResponse,
   ProbeActionType,
   ProbeDefect,
   ProbeSnapshot,
   StageSlot,
   StudioActionLogEntry,
+  TargetAppSummary,
   ViewportMode,
 } from '../types/contracts';
 
 type InspectorTab = 'defects' | 'a11y' | 'log' | 'json';
+type BannerKind = 'info' | 'success' | 'error';
 
 const VIEWPORT_MODES: ReadonlyArray<{ mode: ViewportMode; label: string; title: string }> = [
   { mode: 'desktop', label: 'Desktop', title: 'Standard desktop viewport' },
@@ -28,6 +41,12 @@ const KEY_ACTIONS: ReadonlyArray<{ action: ProbeActionType; label: string }> = [
   { action: 'ESCAPE', label: 'Escape' },
 ];
 
+const PERSONA_LABELS: Record<'maya' | 'arthur' | 'amina', string> = {
+  maya: 'Maya · Screen-Reader & Keyboard',
+  arthur: 'Arthur · 200% Zoom & Low-Vision',
+  amina: 'Amina · +35% i18n & Plain Language',
+};
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -41,10 +60,16 @@ function nowStamp(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
+function formatKb(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
 /**
  * BarrierZero Split-Stage Studio Controller.
- * Owns the side-by-side Before/After sandboxed iframes, viewport mode controls,
- * postMessage DOM physics probe bridges, live action executor, and inspector dock.
+ * Owns the showcase target selector, SSRF-safe public URL loader, Custom HTML/CSS editor drawer,
+ * side-by-side Before/After sandboxed iframes, viewport mode controls, postMessage DOM physics
+ * probe bridges, live action executor, and inspector dock.
  */
 export class StudioApp {
   private readonly root: HTMLElement;
@@ -54,6 +79,21 @@ export class StudioApp {
   private inspectorSlot: StageSlot = 'before';
   private actionLog: StudioActionLogEntry[] = [];
   private logSeq = 0;
+
+  private targets: TargetAppSummary[] = [];
+  private activeTarget: ActiveTargetContext = {
+    id: 'local-preview',
+    source: 'showcase',
+    title: 'Civic Utility Relief Portal',
+    category: 'Local Preview',
+    default_persona: 'maya',
+    user_goal: 'Complete the utility relief application without encountering keyboard or visual barriers.',
+    naive_linter_score: 96,
+    byte_len: utf8ByteLength(DEFAULT_BEFORE_HTML),
+    html: DEFAULT_BEFORE_HTML,
+  };
+  private fetchingUrl = false;
+  private drawerOpen = false;
 
   private beforeBridge!: SandboxedStageBridge;
   private afterBridge!: SandboxedStageBridge;
@@ -70,15 +110,80 @@ export class StudioApp {
     this.wireControls();
     void this.refreshHealth();
 
+    try {
+      const loadedTargets = await fetchShowcaseTargets();
+      if (loadedTargets.length > 0) {
+        this.targets = loadedTargets;
+        this.renderTargetDock();
+        await this.selectTargetById(loadedTargets[0].id);
+        return;
+      }
+    } catch {
+      this.renderTargetDock();
+      this.showBanner(
+        'info',
+        'Backend /api/targets unavailable — running local diagnostic preview. Custom HTML/CSS editor remains active.'
+      );
+    }
+
     await Promise.allSettled([
       this.loadBeforeHtml(DEFAULT_BEFORE_HTML),
       this.loadAfterHtml(DEFAULT_AFTER_HTML),
     ]);
   }
 
+  getTargets(): ReadonlyArray<TargetAppSummary> {
+    return this.targets;
+  }
+
+  getActiveTarget(): ActiveTargetContext {
+    return this.activeTarget;
+  }
+
+  async selectTargetById(targetId: string): Promise<void> {
+    const found = this.targets.find((t) => t.id === targetId);
+    if (!found) return;
+
+    this.activeTarget = {
+      id: found.id,
+      source: 'showcase',
+      title: found.title,
+      category: found.category,
+      default_persona: found.default_persona,
+      user_goal: found.user_goal,
+      naive_linter_score: found.naive_linter_score,
+      byte_len: utf8ByteLength(found.html),
+      html: found.html,
+    };
+
+    this.clearBanner();
+    this.renderTargetDock();
+    this.updateStageSubtitles(found.title, 'Awaiting remediation patch');
+
+    const awaitingHtml = buildAwaitingRemediationHtml(found.title, found.user_goal);
+    await Promise.allSettled([
+      this.loadBeforeHtml(found.html),
+      this.loadAfterHtml(awaitingHtml),
+    ]);
+    this.announce(`Loaded showcase target: ${found.title}`);
+  }
+
   async loadBeforeHtml(html: string): Promise<ProbeSnapshot> {
+    this.activeTarget = {
+      ...this.activeTarget,
+      html,
+      byte_len: utf8ByteLength(html),
+    };
     const snap = await this.beforeBridge.mountHtml(html, this.viewportMode, this.showOverlays);
-    this.pushLog('before', 'PROBE', `Mounted Before stage (${snap.defects.length} defects detected)`, null, snap.active_node_id, snap.modal_trap_detected, snap.defects.length);
+    this.pushLog(
+      'before',
+      'PROBE',
+      `Mounted Before stage (${snap.defects.length} defects detected)`,
+      null,
+      snap.active_node_id,
+      snap.modal_trap_detected,
+      snap.defects.length
+    );
     this.renderStageTelemetry('before', snap);
     this.renderInspector();
     return snap;
@@ -86,7 +191,15 @@ export class StudioApp {
 
   async loadAfterHtml(html: string): Promise<ProbeSnapshot> {
     const snap = await this.afterBridge.mountHtml(html, this.viewportMode, this.showOverlays);
-    this.pushLog('after', 'PROBE', `Mounted After stage (${snap.defects.length} defects detected)`, null, snap.active_node_id, snap.modal_trap_detected, snap.defects.length);
+    this.pushLog(
+      'after',
+      'PROBE',
+      `Mounted After stage (${snap.defects.length} defects detected)`,
+      null,
+      snap.active_node_id,
+      snap.modal_trap_detected,
+      snap.defects.length
+    );
     this.renderStageTelemetry('after', snap);
     this.renderInspector();
     return snap;
@@ -176,10 +289,45 @@ export class StudioApp {
     this.afterBridge.setOverlays(enabled);
   }
 
+  openCustomDrawer(): void {
+    const drawer = this.mustQuery<HTMLElement>('#custom-html-drawer');
+    const titleInput = this.mustQuery<HTMLInputElement>('#custom-title-input');
+    const goalInput = this.mustQuery<HTMLInputElement>('#custom-goal-input');
+    const htmlArea = this.mustQuery<HTMLTextAreaElement>('#custom-html-textarea');
+    const errEl = this.mustQuery<HTMLElement>('#custom-drawer-error');
+
+    titleInput.value = this.activeTarget.title;
+    goalInput.value = this.activeTarget.user_goal;
+    htmlArea.value = this.activeTarget.html;
+    errEl.hidden = true;
+    errEl.textContent = '';
+    this.updateCustomByteCounter(htmlArea.value);
+
+    drawer.hidden = false;
+    this.drawerOpen = true;
+    htmlArea.focus();
+  }
+
+  closeCustomDrawer(): void {
+    const drawer = this.mustQuery<HTMLElement>('#custom-html-drawer');
+    drawer.hidden = true;
+    this.drawerOpen = false;
+    const opener = this.root.querySelector<HTMLButtonElement>('#open-custom-drawer-btn');
+    opener?.focus();
+  }
+
   destroy(): void {
+    document.removeEventListener('keydown', this.handleGlobalKeydown);
     this.beforeBridge.destroy();
     this.afterBridge.destroy();
   }
+
+  private handleGlobalKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.drawerOpen) {
+      event.preventDefault();
+      this.closeCustomDrawer();
+    }
+  };
 
   private renderShell(): void {
     const vpButtons = VIEWPORT_MODES.map(
@@ -217,7 +365,7 @@ export class StudioApp {
           </div>
         </header>
 
-        <div id="pipeline-slot-top" class="pipeline-slot" aria-label="Autonomous pipeline controls"></div>
+        <section id="pipeline-slot-top" class="pipeline-slot" aria-label="Target selector and URL/HTML loader"></section>
 
         <main class="studio-main">
           <section class="split-stage-grid" aria-label="Before and After live sandboxed viewports">
@@ -245,6 +393,61 @@ export class StudioApp {
           </section>
         </main>
 
+        <div
+          id="custom-html-drawer"
+          class="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="custom-drawer-title"
+          hidden
+        >
+          <div class="drawer-panel">
+            <div class="drawer-header">
+              <div>
+                <h2 id="custom-drawer-title" class="drawer-title">Custom HTML / CSS Target Editor</h2>
+                <div class="drawer-subtitle">Paste or edit self-contained HTML &amp; CSS to probe inside the sandboxed stage (max 256 KB).</div>
+              </div>
+              <button type="button" class="btn btn-sm" id="close-custom-drawer-btn" aria-label="Close custom HTML editor">Close</button>
+            </div>
+
+            <div class="drawer-body">
+              <div class="drawer-fields">
+                <div class="field-group">
+                  <label for="custom-title-input" class="field-label">Target Title</label>
+                  <input type="text" id="custom-title-input" class="text-input" placeholder="e.g. Checkout Flow Prototype" />
+                </div>
+                <div class="field-group">
+                  <label for="custom-goal-input" class="field-label">User Goal</label>
+                  <input type="text" id="custom-goal-input" class="text-input" placeholder="e.g. Complete form and submit cleanly" />
+                </div>
+              </div>
+
+              <div class="drawer-editor-bar">
+                <label for="custom-html-textarea" class="field-label">HTML / CSS Source</label>
+                <div class="drawer-editor-tools">
+                  <span id="custom-byte-counter" class="mono byte-counter">0 B / 256 KB</span>
+                  <button type="button" class="btn btn-sm" id="drawer-sync-btn">Sync Current Before</button>
+                  <button type="button" class="btn btn-sm" id="drawer-starter-btn">Load Starter Snippet</button>
+                </div>
+              </div>
+
+              <textarea
+                id="custom-html-textarea"
+                class="code-textarea"
+                spellcheck="false"
+                placeholder="<!doctype html>..."
+              ></textarea>
+
+              <div id="custom-drawer-error" class="inline-alert error" role="alert" hidden></div>
+            </div>
+
+            <div class="drawer-footer">
+              <button type="button" class="btn" id="apply-after-html-btn">Apply to After Stage</button>
+              <button type="button" class="btn btn-accent" id="apply-before-html-btn">Apply to Before Stage</button>
+            </div>
+          </div>
+        </div>
+
         <div id="studio-announcer" class="sr-only" role="status" aria-live="polite"></div>
       </div>
     `;
@@ -271,6 +474,271 @@ export class StudioApp {
       },
       onError: (slot, err) => this.announce(`${slot} probe error: ${err}`),
     });
+
+    this.renderTargetDock();
+  }
+
+  private renderTargetDock(): void {
+    const slot = this.mustQuery<HTMLElement>('#pipeline-slot-top');
+    const urlInputPrev = slot.querySelector<HTMLInputElement>('#url-loader-input')?.value ?? '';
+    const existingBanner = slot.querySelector<HTMLElement>('#target-status-banner');
+    const bannerHidden = existingBanner ? existingBanner.hidden : true;
+    const bannerText = existingBanner?.querySelector<HTMLElement>('[data-banner-msg]')?.textContent ?? '';
+    const bannerKind = (existingBanner?.dataset.bannerKind as BannerKind | undefined) ?? 'info';
+
+    const targetCardsHtml =
+      this.targets.length > 0
+        ? this.targets
+            .map((t) => {
+              const isSelected =
+                this.activeTarget.source === 'showcase' && this.activeTarget.id === t.id;
+              return `
+                <button
+                  type="button"
+                  class="target-card"
+                  data-target-id="${escapeHtml(t.id)}"
+                  aria-pressed="${isSelected}"
+                >
+                  <div class="target-card-top">
+                    <span class="target-cat">${escapeHtml(t.category)}</span>
+                    <span class="linter-chip" title="Superficial static linter score">Linter ${t.naive_linter_score}/100</span>
+                  </div>
+                  <div class="target-card-title">${escapeHtml(t.title)}</div>
+                  <div class="target-card-meta">
+                    <span class="persona-chip">${escapeHtml(PERSONA_LABELS[t.default_persona])}</span>
+                  </div>
+                </button>
+              `;
+            })
+            .join('')
+        : `<div class="target-fallback-note">Loading built-in showcase apps from <code>/api/targets</code>…</div>`;
+
+    const sourceBadgeText =
+      this.activeTarget.source === 'showcase'
+        ? `Showcase · ${this.activeTarget.id}`
+        : this.activeTarget.source === 'url'
+          ? `Fetched URL · ${formatKb(this.activeTarget.byte_len)}`
+          : `Custom HTML · ${formatKb(this.activeTarget.byte_len)}`;
+
+    slot.innerHTML = `
+      <div class="target-workbench">
+        <div class="target-workbench-row">
+          <div class="target-cards-strip" role="group" aria-label="Built-in showcase target applications">
+            ${targetCardsHtml}
+          </div>
+
+          <div class="target-loaders-panel">
+            <form id="url-loader-form" class="url-loader-form" novalidate>
+              <label for="url-loader-input" class="sr-only">Public HTTP or HTTPS URL to audit</label>
+              <input
+                type="url"
+                id="url-loader-input"
+                class="text-input url-input"
+                placeholder="https://example.org (SSRF-safe public URL)…"
+                value="${escapeHtml(urlInputPrev)}"
+                autocomplete="url"
+              />
+              <button type="submit" id="url-loader-btn" class="btn btn-accent" ${this.fetchingUrl ? 'disabled' : ''}>
+                ${this.fetchingUrl ? 'Fetching…' : 'Fetch URL'}
+              </button>
+            </form>
+            <button type="button" id="open-custom-drawer-btn" class="btn">Custom HTML/CSS</button>
+          </div>
+        </div>
+
+        <div class="active-goal-strip">
+          <span class="source-pill ${escapeHtml(this.activeTarget.source)}">${escapeHtml(sourceBadgeText)}</span>
+          <span class="goal-text"><strong>Goal:</strong> ${escapeHtml(this.activeTarget.user_goal)}</span>
+          ${
+            this.activeTarget.source_url
+              ? `<span class="mono source-url-chip" title="${escapeHtml(this.activeTarget.source_url)}">${escapeHtml(this.activeTarget.source_url)}</span>`
+              : ''
+          }
+        </div>
+
+        <div
+          id="target-status-banner"
+          class="inline-alert ${escapeHtml(bannerKind)}"
+          data-banner-kind="${escapeHtml(bannerKind)}"
+          role="status"
+          ${bannerHidden ? 'hidden' : ''}
+        >
+          <span data-banner-msg>${escapeHtml(bannerText)}</span>
+          <button type="button" class="btn btn-sm" id="dismiss-banner-btn" aria-label="Dismiss notification">Dismiss</button>
+        </div>
+      </div>
+    `;
+
+    slot.querySelectorAll<HTMLButtonElement>('[data-target-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.targetId;
+        if (id) {
+          void this.selectTargetById(id);
+        }
+      });
+    });
+
+    const urlForm = slot.querySelector<HTMLFormElement>('#url-loader-form');
+    urlForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = slot.querySelector<HTMLInputElement>('#url-loader-input');
+      if (input) {
+        void this.handleFetchPublicUrl(input.value);
+      }
+    });
+
+    const openDrawerBtn = slot.querySelector<HTMLButtonElement>('#open-custom-drawer-btn');
+    openDrawerBtn?.addEventListener('click', () => {
+      this.openCustomDrawer();
+    });
+
+    const dismissBtn = slot.querySelector<HTMLButtonElement>('#dismiss-banner-btn');
+    dismissBtn?.addEventListener('click', () => {
+      this.clearBanner();
+    });
+  }
+
+  private async handleFetchPublicUrl(rawUrl: string): Promise<void> {
+    if (this.fetchingUrl) return;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      this.showBanner('error', 'Enter a public http:// or https:// URL to fetch.');
+      return;
+    }
+
+    this.fetchingUrl = true;
+    const btn = this.root.querySelector<HTMLButtonElement>('#url-loader-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Fetching…';
+    }
+    this.showBanner('info', `Validating DNS/IP SSRF policy & fetching ${trimmed}…`);
+
+    try {
+      const res = await fetchExternalTarget(trimmed);
+      const goal = `Navigate ${res.title} via keyboard and verify visual contrast, clipping, and focus accessibility.`;
+      this.activeTarget = {
+        id: 'url-target',
+        source: 'url',
+        title: res.title,
+        category: 'External URL',
+        default_persona: 'maya',
+        user_goal: goal,
+        naive_linter_score: null,
+        source_url: res.url,
+        byte_len: res.byte_len,
+        html: res.sanitized_html,
+      };
+      this.renderTargetDock();
+      this.updateStageSubtitles(res.title, 'Awaiting remediation patch');
+      this.showBanner(
+        'success',
+        `Loaded & sanitized "${res.title}" (${formatKb(res.byte_len)}) with SSRF & script protections active.`
+      );
+
+      await Promise.allSettled([
+        this.loadBeforeHtml(res.sanitized_html),
+        this.loadAfterHtml(buildAwaitingRemediationHtml(res.title, goal)),
+      ]);
+      this.announce(`Fetched and probed external URL: ${res.title}`);
+    } catch (err) {
+      const msg =
+        err instanceof TargetApiError
+          ? `${err.code === 'ssrf_blocked' ? 'SSRF Protection Blocked: ' : ''}${err.message}`
+          : err instanceof Error
+            ? err.message
+            : 'Unable to fetch target URL';
+      this.showBanner('error', msg);
+      this.announce(`URL fetch failed: ${msg}`);
+    } finally {
+      this.fetchingUrl = false;
+      const updatedBtn = this.root.querySelector<HTMLButtonElement>('#url-loader-btn');
+      if (updatedBtn) {
+        updatedBtn.disabled = false;
+        updatedBtn.textContent = 'Fetch URL';
+      }
+    }
+  }
+
+  private async handleApplyCustomHtml(slot: StageSlot): Promise<void> {
+    const titleInput = this.mustQuery<HTMLInputElement>('#custom-title-input');
+    const goalInput = this.mustQuery<HTMLInputElement>('#custom-goal-input');
+    const htmlArea = this.mustQuery<HTMLTextAreaElement>('#custom-html-textarea');
+    const errEl = this.mustQuery<HTMLElement>('#custom-drawer-error');
+
+    const rawHtml = htmlArea.value;
+    const validation = validateCustomHtmlInput(rawHtml);
+    if (!validation.ok) {
+      errEl.textContent = validation.error;
+      errEl.hidden = false;
+      return;
+    }
+
+    errEl.hidden = true;
+    const title = titleInput.value.trim() || 'Custom HTML/CSS Target';
+    const goal =
+      goalInput.value.trim() ||
+      'Verify keyboard focus flow, ARIA semantics, contrast, and responsive layout.';
+
+    if (slot === 'before') {
+      this.activeTarget = {
+        id: 'custom-html',
+        source: 'custom',
+        title,
+        category: 'Custom Editor',
+        default_persona: this.activeTarget.default_persona,
+        user_goal: goal,
+        naive_linter_score: null,
+        byte_len: validation.bytes,
+        html: rawHtml,
+      };
+      this.renderTargetDock();
+      this.updateStageSubtitles(title, 'Custom comparison or awaiting patch');
+      this.closeCustomDrawer();
+      this.showBanner('success', `Mounted custom HTML into Before stage (${formatKb(validation.bytes)}).`);
+      await this.loadBeforeHtml(rawHtml);
+      this.announce(`Mounted custom HTML into Before stage: ${title}`);
+    } else {
+      this.updateStageSubtitles(this.activeTarget.title, 'Custom After comparison');
+      this.closeCustomDrawer();
+      this.showBanner('success', `Mounted custom HTML into After stage (${formatKb(validation.bytes)}).`);
+      await this.loadAfterHtml(rawHtml);
+      this.announce('Mounted custom HTML into After stage');
+    }
+  }
+
+  private updateCustomByteCounter(html: string): void {
+    const el = this.root.querySelector<HTMLElement>('#custom-byte-counter');
+    if (!el) return;
+    const bytes = utf8ByteLength(html);
+    el.textContent = `${formatKb(bytes)} / 256 KB`;
+    el.classList.toggle('over-limit', bytes > MAX_CUSTOM_HTML_BYTES);
+  }
+
+  private showBanner(kind: BannerKind, message: string): void {
+    const banner = this.root.querySelector<HTMLElement>('#target-status-banner');
+    if (!banner) return;
+    banner.hidden = false;
+    banner.className = `inline-alert ${kind}`;
+    banner.dataset.bannerKind = kind;
+    const msgEl = banner.querySelector<HTMLElement>('[data-banner-msg]');
+    if (msgEl) {
+      msgEl.textContent = message;
+    }
+  }
+
+  private clearBanner(): void {
+    const banner = this.root.querySelector<HTMLElement>('#target-status-banner');
+    if (banner) {
+      banner.hidden = true;
+    }
+  }
+
+  private updateStageSubtitles(beforeTitle: string, afterStatus: string): void {
+    const beforeSub = this.root.querySelector<HTMLElement>('#stage-subtitle-before');
+    const afterSub = this.root.querySelector<HTMLElement>('#stage-subtitle-after');
+    if (beforeSub) beforeSub.textContent = beforeTitle;
+    if (afterSub) afterSub.textContent = afterStatus;
   }
 
   private renderStageCard(slot: StageSlot, heading: string): string {
@@ -284,6 +752,7 @@ export class StudioApp {
         <div class="stage-header">
           <div class="stage-title-row">
             <span class="slot-badge ${slot}">${escapeHtml(heading)}</span>
+            <span class="stage-subtitle" id="stage-subtitle-${slot}"></span>
           </div>
           <div class="stage-meta-pills" id="meta-${slot}">
             <span class="metric-pill">Booting probe…</span>
@@ -317,6 +786,8 @@ export class StudioApp {
   }
 
   private wireControls(): void {
+    document.addEventListener('keydown', this.handleGlobalKeydown);
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-vp-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.vpMode as ViewportMode | undefined;
@@ -383,6 +854,46 @@ export class StudioApp {
       } catch {
         this.announce('Clipboard copy unavailable in this browser context');
       }
+    });
+
+    // Custom HTML/CSS drawer wiring
+    const drawer = this.mustQuery<HTMLElement>('#custom-html-drawer');
+    drawer.addEventListener('click', (e) => {
+      if (e.target === drawer) {
+        this.closeCustomDrawer();
+      }
+    });
+
+    this.mustQuery<HTMLButtonElement>('#close-custom-drawer-btn').addEventListener('click', () => {
+      this.closeCustomDrawer();
+    });
+
+    const htmlArea = this.mustQuery<HTMLTextAreaElement>('#custom-html-textarea');
+    htmlArea.addEventListener('input', () => {
+      this.updateCustomByteCounter(htmlArea.value);
+    });
+
+    this.mustQuery<HTMLButtonElement>('#drawer-sync-btn').addEventListener('click', () => {
+      htmlArea.value = this.activeTarget.html;
+      this.mustQuery<HTMLInputElement>('#custom-title-input').value = this.activeTarget.title;
+      this.mustQuery<HTMLInputElement>('#custom-goal-input').value = this.activeTarget.user_goal;
+      this.updateCustomByteCounter(htmlArea.value);
+    });
+
+    this.mustQuery<HTMLButtonElement>('#drawer-starter-btn').addEventListener('click', () => {
+      htmlArea.value = CUSTOM_STARTER_HTML;
+      this.mustQuery<HTMLInputElement>('#custom-title-input').value = 'Custom Accessibility Sandbox';
+      this.mustQuery<HTMLInputElement>('#custom-goal-input').value =
+        'Select the Standard Service Plan via keyboard and submit the form.';
+      this.updateCustomByteCounter(htmlArea.value);
+    });
+
+    this.mustQuery<HTMLButtonElement>('#apply-before-html-btn').addEventListener('click', () => {
+      void this.handleApplyCustomHtml('before');
+    });
+
+    this.mustQuery<HTMLButtonElement>('#apply-after-html-btn').addEventListener('click', () => {
+      void this.handleApplyCustomHtml('after');
     });
   }
 
