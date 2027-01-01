@@ -42,9 +42,9 @@ All Gemini calls run server-side in Rust over HTTPS with `x-goog-api-key` authen
 1. **`gemini-decision-2` (`POST /v1beta/decisions` via `/api/triage`):** Evaluates four atomic rubrics (`focus_escapability`, `visual_clipping`, `screen_reader_clarity`, `plain_language_clarity`) in a single forward pass with calibrated probability distributions, confidence scores, and zero output tokens.
 2. **`gemini-helium` (`POST /v1beta/interactions` via `/api/persona/step` & `/api/remediate`):**
    - Drives stateful multi-turn persona journeys (`store: true`, `previous_interaction_id`, strict scalar JSON Schema actions: `TAB`, `SHIFT_TAB`, `ENTER`, `SPACE`, `ESCAPE`, `CLICK_ID`, `GOAL_REACHED`, `BLOCKED`) with clean word-boundary summary truncation.
-   - Synthesizes surgical HTML/CSS/ARIA and plain-language patches while preserving multi-line formatting (with probe-artifact stripping, Markdown fence cleanup, literal `\n` unescaping, and a deterministic Rust pretty-formatter fallback).
+   - Synthesizes compact **surgical search/replace hunks** (applied in Rust via a 3-tier exact/line-trimmed/whitespace-collapsed matcher, cutting `gemini-4-neon` latency by ~3.4x while preserving untouched lines verbatim, with automatic full-rewrite fallback for `<= 128 KB` pages) and accepts zero-dependency client-captured **Before viewport screenshots** (`SVG <foreignObject> -> JPEG`) for multimodal **Vision + DOM** grounding.
 3. **Conditional Escalation to `gemini-4-neon` (`POST /v1beta/interactions` via `/api/remediate`):** Automatically escalates from `gemini-helium` to `gemini-4-neon` whenever compound barriers co-occur (`focus_escapability == "trapped"` AND at least two severe rubrics `>= 1.5`), or when explicit **Deep Repair** is requested (`thinking_level: "low"` for standard/auto-escalated runs, `"medium"` reserved for Deep Repair).
-4. **`gemini-3.8-flash-tts` (`POST /v1beta/interactions` via `/api/tts`):** Generates assistive screen-reader `audio/wav` comparisons (`speech_metadata` styling, `Kore` voice) backed by a bounded **32 MB / 64-entry SHA-256 LRU server cache** (`X-TTS-Cache: HIT|MISS`) and **non-blocking browser background pre-warm** triggered after demo completion so clicking **Hear Blind User (Before)** or **(After)** plays instantaneously with live captions.
+4. **`gemini-3.8-flash-tts` (`POST /v1beta/interactions` via `/api/tts`):** Generates assistive screen-reader `audio/wav` comparisons (`speech_metadata` styling, `Kore` voice) backed by a bounded **32 MB / 64-entry SHA-256 LRU server cache** (`X-TTS-Cache: HIT|MISS`) and **non-blocking browser background pre-warm** triggered after demo completion so clicking **Hear Blind User (Before)** or **(After)** plays instantaneously with live captions and exact WAV playback durations parsed from RIFF/WAVE PCM headers.
 
 ### Runtime Gemini API Source Map (Direct Verification)
 Because the backend is written in zero-dependency-bloat Rust (calling the official Gemini `v1beta` REST endpoints via `reqwest` instead of the JS/Python SDK), judges can verify all live runtime calls directly in `src/`:
@@ -79,6 +79,7 @@ Every remediation run provides one-click client-side export controls right above
 - **`Copy Diff`** — Copies the unified Git diff (`--- a/target.html`, `+++ b/target.html`) to the clipboard.
 - **`Download .patch`** — Downloads a standard `barrierzero-<target>.patch` file.
 - **`Download .html`** — Downloads the self-contained remediated HTML document.
+- **`Preview PR Report`** — Opens an accessible inline preview modal (`Escape`-dismissible) to inspect or one-click copy the full GitHub PR Markdown report without leaving the studio.
 - **`Export PR Report (.md)`** — One-click zero-latency download of a GitHub Pull Request-ready Markdown audit report (`barrierzero-<target>-accessibility-report.md`) containing target/model metadata (including `gemini-4-neon` escalation reason), closed-loop Before → After verification metrics, the calibrated `gemini-decision-2` rubric table, surgical fixes checklist, autonomous persona evidence, and the fenced Unified Git Diff.
 
 ---
@@ -92,8 +93,8 @@ Users can paste **Custom HTML/CSS** or fetch any live public webpage via **URL /
 - **Bubble-Phase Sandbox Navigation Guard:** Intercepts `<a href>` clicks and `<form>` submissions inside `<iframe sandbox="allow-scripts">` (preserving JS handlers and in-page `#fragment` jumps) so external sites never trigger `X-Frame-Options` iframe crashes.
 - **Collision-Free Edge-Clamped Dense Overlays:** Sorts defect overlays by severity and position, clamps tags inside left/bottom viewport edges, avoids tag-on-tag collisions, caps dense pages at `18` top-priority pills with a compact `+<N> more barriers in inspector` badge — verified live on **Hacker News** (`161 → 0` remediated defects) and the **W3C Before and After Demonstration (BAD)** (`90` detected barriers).
 - **Guardrails, Headers & Rate Limiting:**
-  - `128 KB` single-document rewrite cap on `POST /api/remediate` (`HTTP 413 Payload Too Large` with actionable guidance).
-  - Explicit `1 MB` router request body limit (`DefaultBodyLimit`) and per-IP token-bucket rate limiter (`RATE_LIMIT_PER_MIN`, default `90`, honoring `X-Forwarded-For`).
+  - `256 KB` surgical remediation cap on `POST /api/remediate` (`HTTP 413 Payload Too Large` with actionable guidance; `128 KB` cap on automatic full-rewrite fallback).
+  - Explicit `1 MB` router request body limit (`DefaultBodyLimit`) and per-IP token-bucket rate limiter (`RATE_LIMIT_PER_MIN`, default `90`, honoring the rightmost proxy-appended `X-Forwarded-For` IP on Cloud Run to prevent client header spoofing).
   - `120s` Gemini HTTP timeout and exponential backoff + random jitter retries on `HTTP 429/502/503/504` (max 3 retries), plus deprecated-model blocking (`gemini-4-argon`, `gemini-2.5-*`, `gemini-2.0-*`, `gemini-1.*`).
   - Production HTTP security headers on every API and static response: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
 - **Zero-404 Asset Hygiene, Dogfooding A11y & Minimal Container:**
@@ -113,7 +114,7 @@ Users can paste **Custom HTML/CSS** or fetch any live public webpage via **URL /
 | `POST /api/triage` | 4-rubric single-pass calibrated `gemini-decision-2` evaluation over a `ProbeSnapshot` |
 | `POST /api/persona/step` | Stateful multi-turn `gemini-helium` persona step (`store: true`, `previous_interaction_id`) |
 | `POST /api/tts` | `gemini-3.8-flash-tts` screen-reader WAV synthesis with 32 MB SHA-256 LRU cache |
-| `POST /api/remediate` | Surgical patch generation (`gemini-helium` / `gemini-4-neon`, `128 KB` cap) + multi-hunk Unified Git Diff |
+| `POST /api/remediate` | Multimodal Vision + DOM surgical hunk patching (`gemini-helium` / `gemini-4-neon`, `256 KB` cap) + multi-hunk Unified Git Diff |
 | `GET /favicon.ico` | Serves the branded `B0` SVG favicon cleanly with cache headers (zero 404s) |
 
 ---
@@ -122,7 +123,7 @@ Users can paste **Custom HTML/CSS** or fetch any live public webpage via **URL /
 
 ### Verified Automated Coverage
 - **Rust Backend:** **51 unit & integration tests** (`46` unit tests + `5` end-to-end deterministic mock-Gemini HTTP integration tests), verified warning-free under `cargo clippy --all-targets -- -D warnings`.
-- **Frontend (`web/`):** **9 Vitest test suites (71 tests)** covering DOM physics & color math, Empathy Lenses, bubble-phase sandbox navigation guard, edge-clamped dense overlays, API clients, PR Markdown report export, and closed-loop studio orchestration.
+- **Frontend (`web/`):** **10 Vitest test suites (74 tests)** covering DOM physics & color math, Empathy Lenses, bubble-phase sandbox navigation guard, edge-clamped dense overlays, API clients, PR Markdown report export, and closed-loop studio orchestration.
 - **Browser End-to-End Verification:** Verified in real Chromium via Playwright across all 3 showcase portals and live external public URLs (including Hacker News and W3C BAD).
 
 ### Prerequisites
