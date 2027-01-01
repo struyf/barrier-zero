@@ -10,6 +10,7 @@ use std::time::Instant;
 
 pub const MAX_REMEDIATE_HTML_BYTES: usize = 256 * 1024;
 const FULL_REWRITE_FALLBACK_MAX_BYTES: usize = 128 * 1024;
+pub const MAX_SCREENSHOT_BASE64_BYTES: usize = 160 * 1024;
 
 const DIFF_CONTEXT_LINES: usize = 3;
 const MAX_LCS_CELLS: usize = 2_000_000;
@@ -43,6 +44,10 @@ pub struct RemediateRequest {
     pub triage_summary: Option<Value>,
     #[serde(default)]
     pub failed_trace: Vec<Value>,
+    #[serde(default)]
+    pub screenshot_base64: Option<String>,
+    #[serde(default)]
+    pub screenshot_mime_type: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +73,8 @@ pub struct RemediateResponse {
     pub patch_strategy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edits_applied: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision_used: Option<bool>,
     pub usage: TokenUsage,
 }
 
@@ -593,7 +600,10 @@ pub fn build_remediation_interaction_request(
 
     CreateInteractionRequest {
         model: selection.model_used.clone(),
-        input: Value::String(format_remediation_prompt(req, clean_original_html)),
+        input: build_remediation_input(
+            format_remediation_prompt(req, clean_original_html),
+            sanitize_screenshot_attachment(req).as_ref(),
+        ),
         system_instruction: Some(remediation_system_instruction()),
         previous_interaction_id: None,
         store: None,
@@ -629,6 +639,65 @@ pub fn format_surgical_remediation_prompt(req: &RemediateRequest, clean_original
     )
 }
 
+/// Validates and normalizes an optional client-captured viewport screenshot for multimodal Gemini Vision input.
+pub fn sanitize_screenshot_attachment(req: &RemediateRequest) -> Option<(String, String)> {
+    let raw = req.screenshot_base64.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let (inferred_mime, payload) = if let Some(rest) = raw.strip_prefix("data:") {
+        let (meta, b64) = rest.split_once(";base64,")?;
+        (Some(meta.trim()), b64.trim())
+    } else {
+        (None, raw)
+    };
+
+    let compact: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if compact.len() < 64 || compact.len() > MAX_SCREENSHOT_BASE64_BYTES {
+        return None;
+    }
+    if !compact
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
+        return None;
+    }
+
+    let raw_mime = req
+        .screenshot_mime_type
+        .as_deref()
+        .or(inferred_mime)
+        .unwrap_or("image/jpeg")
+        .trim()
+        .to_ascii_lowercase();
+    let mime = match raw_mime.as_str() {
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/png" => "image/png",
+        "image/webp" => "image/webp",
+        _ => return None,
+    };
+
+    Some((compact, mime.to_string()))
+}
+
+pub fn build_remediation_input(prompt: String, screenshot: Option<&(String, String)>) -> Value {
+    match screenshot {
+        Some((data, mime_type)) => json!([
+            {
+                "type": "text",
+                "text": format!("{prompt}\n\nVISUAL SNAPSHOT ATTACHED: Inspect the attached Before-stage viewport screenshot alongside ORIGINAL_HTML and ProbeSnapshot to catch visual overlap, sticky-footer occlusion, clipping, contrast, and truncation.")
+            },
+            {
+                "type": "image",
+                "data": data,
+                "mime_type": mime_type
+            }
+        ]),
+        None => Value::String(prompt),
+    }
+}
+
 pub fn build_surgical_remediation_interaction_request(
     selection: &ModelSelection,
     req: &RemediateRequest,
@@ -637,7 +706,10 @@ pub fn build_surgical_remediation_interaction_request(
     let thinking_level = if req.deep_repair { "medium" } else { "low" };
     CreateInteractionRequest {
         model: selection.model_used.clone(),
-        input: Value::String(format_surgical_remediation_prompt(req, clean_original_html)),
+        input: build_remediation_input(
+            format_surgical_remediation_prompt(req, clean_original_html),
+            sanitize_screenshot_attachment(req).as_ref(),
+        ),
         system_instruction: Some(surgical_remediation_system_instruction()),
         previous_interaction_id: None,
         store: None,
@@ -1857,10 +1929,20 @@ pub async fn run_remediation(
         &req.failed_trace,
     );
 
+    let mut vision_used = sanitize_screenshot_attachment(req).is_some();
     let started = Instant::now();
-    let surgical_req =
+    let mut surgical_req =
         build_surgical_remediation_interaction_request(&selection, req, &clean_original_html);
-    let primary_resp = gemini.create_interaction(&surgical_req).await?;
+    let primary_resp = match gemini.create_interaction(&surgical_req).await {
+        Ok(resp) => resp,
+        Err(GeminiError::HttpStatus { status: 400, .. }) if vision_used => {
+            vision_used = false;
+            surgical_req.input =
+                Value::String(format_surgical_remediation_prompt(req, &clean_original_html));
+            gemini.create_interaction(&surgical_req).await?
+        }
+        Err(err) => return Err(err),
+    };
 
     if let Some(raw_text) = primary_resp.extract_text() {
         let cleaned_json = strip_markdown_code_fences(&raw_text);
@@ -1895,6 +1977,7 @@ pub async fn run_remediation(
                         diff_stats,
                         patch_strategy: Some("surgical_hunks".to_string()),
                         edits_applied: Some(outcome.applied_count),
+                        vision_used: Some(vision_used),
                         usage: primary_resp.usage.unwrap_or_default(),
                     });
                 }
@@ -1914,6 +1997,7 @@ pub async fn run_remediation(
                     diff_stats,
                     patch_strategy: Some("full_rewrite".to_string()),
                     edits_applied: None,
+                    vision_used: Some(vision_used),
                     usage: primary_resp.usage.unwrap_or_default(),
                 });
             }
@@ -1926,7 +2010,10 @@ pub async fn run_remediation(
         ));
     }
 
-    let fallback_req = build_remediation_interaction_request(&selection, req, &clean_original_html);
+    let mut fallback_req = build_remediation_interaction_request(&selection, req, &clean_original_html);
+    if !vision_used {
+        fallback_req.input = Value::String(format_remediation_prompt(req, &clean_original_html));
+    }
     let fallback_resp = gemini.create_interaction(&fallback_req).await?;
     let latency_ms = started.elapsed().as_millis() as u64;
     let raw_text = fallback_resp.extract_text().ok_or(GeminiError::EmptyOutput("remediation json"))?;
@@ -1946,6 +2033,7 @@ pub async fn run_remediation(
         diff_stats,
         patch_strategy: Some("full_rewrite_fallback".to_string()),
         edits_applied: None,
+        vision_used: Some(vision_used),
         usage: fallback_resp.usage.unwrap_or_default(),
     })
 }
@@ -2046,6 +2134,8 @@ mod tests {
     #[test]
     fn sets_thinking_level_low_for_standard_and_auto_escalated_and_medium_only_for_deep_repair() {
         let base_req = RemediateRequest {
+            screenshot_base64: None,
+            screenshot_mime_type: None,
             original_html: "<!doctype html><html><body><button>Go</button></body></html>"
                 .to_string(),
             target_title: "Civic Portal".to_string(),
@@ -2086,6 +2176,8 @@ mod tests {
         );
 
         let deep_req = RemediateRequest {
+            screenshot_base64: None,
+            screenshot_mime_type: None,
             deep_repair: true,
             ..base_req
         };
@@ -2405,5 +2497,47 @@ mod tests {
         assert!(!outcome.patched_html.contains("        .cta"));
         let (_, stats) = compute_unified_diff(original, &outcome.patched_html);
         assert_eq!(stats.hunks, 2);
+    }
+
+    #[test]
+    fn multimodal_screenshot_attachment_builds_image_content_array_and_rejects_oversized() {
+        let valid_b64 = "A".repeat(128);
+        let req = RemediateRequest {
+            screenshot_base64: Some(format!("data:image/jpeg;base64,{valid_b64}")),
+            screenshot_mime_type: Some("image/jpeg".to_string()),
+            original_html: "<!doctype html><html><body><button>X</button></body></html>".to_string(),
+            target_title: "Demo".to_string(),
+            user_goal: "Submit".to_string(),
+            persona_id: Some(PersonaId::Maya),
+            deep_repair: false,
+            probe: ProbeSnapshot::default(),
+            triage_summary: None,
+            failed_trace: vec![],
+        };
+
+        let attached = sanitize_screenshot_attachment(&req).expect("valid jpeg attachment");
+        assert_eq!(attached.1, "image/jpeg");
+        assert_eq!(attached.0.len(), 128);
+
+        let selection = ModelSelection {
+            model_used: "gemini-4-neon".to_string(),
+            escalated: true,
+            escalation_reason: None,
+        };
+        let built = build_surgical_remediation_interaction_request(&selection, &req, &req.original_html);
+        let arr = built.input.as_array().expect("multimodal content array");
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["type"], "text");
+        assert!(arr[0]["text"].as_str().unwrap().contains("VISUAL SNAPSHOT ATTACHED"));
+        assert_eq!(arr[1]["type"], "image");
+        assert_eq!(arr[1]["mime_type"], "image/jpeg");
+        assert_eq!(arr[1]["data"], valid_b64);
+
+        // Oversized screenshot is safely ignored (falls back to text-only String input)
+        let mut oversized = req.clone();
+        oversized.screenshot_base64 = Some("A".repeat(MAX_SCREENSHOT_BASE64_BYTES + 16));
+        assert!(sanitize_screenshot_attachment(&oversized).is_none());
+        let text_only = build_surgical_remediation_interaction_request(&selection, &oversized, &oversized.original_html);
+        assert!(text_only.input.is_string());
     }
 }

@@ -263,6 +263,11 @@ export function renderRemediationPanelMarkup(opts: RemediationPanelRenderOptions
                     : ''
                 }
                 ${
+                  res.vision_used
+                    ? `<span class="metric-pill clean" title="Gemini inspected both the rendered viewport screenshot and DOM probe">Vision + DOM</span>`
+                    : ''
+                }
+                ${
                   res.usage?.total_tokens
                     ? `<span class="metric-pill">${res.usage.total_tokens} tok</span>`
                     : ''

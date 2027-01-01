@@ -444,6 +444,8 @@ export interface RemediateRequest {
   probe: ProbeSnapshot;
   triage_summary: TriageResponse | TriageAnswers | null;
   failed_trace: Array<Record<string, unknown>>;
+  screenshot_base64?: string | null;
+  screenshot_mime_type?: string | null;
 }
 
 export interface RemediateResponse {
@@ -458,6 +460,7 @@ export interface RemediateResponse {
   diff_stats?: DiffStats;
   patch_strategy?: string | null;
   edits_applied?: number | null;
+  vision_used?: boolean | null;
   usage: PersonaTokenUsage;
 }
 

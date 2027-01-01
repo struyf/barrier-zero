@@ -44,6 +44,7 @@ import {
 } from '../api/remediateClient';
 import { DEFAULT_AFTER_HTML, DEFAULT_BEFORE_HTML } from '../fixtures/sandboxPreview';
 import { SandboxedStageBridge } from '../probe/stageBridge';
+import { captureHtmlViewportScreenshot } from '../probe/viewportCapture';
 import {
   createInitialQuickDemoState,
   runClosedLoopDemoSequence,
@@ -845,9 +846,15 @@ export class StudioApp {
           };
           this.renderRemediationPanel();
 
+          const cleanBeforeHtml = stripProbeArtifactsFromHtml(this.activeTarget.html);
+          const screenshot = await captureHtmlViewportScreenshot(cleanBeforeHtml, {
+            width: Math.round(beforeSnap.viewport_width || 1024),
+            height: Math.round(beforeSnap.viewport_height || 430),
+          });
+
           const res = await requestRemediation(
             {
-              original_html: stripProbeArtifactsFromHtml(this.activeTarget.html),
+              original_html: cleanBeforeHtml,
               target_title: this.activeTarget.title,
               user_goal: this.activeTarget.user_goal,
               persona_id: this.selectedPersona,
@@ -855,6 +862,12 @@ export class StudioApp {
               probe: beforeSnap,
               triage_summary: this.triageState.before.result,
               failed_trace: serializeFailedTrace(this.personaState.before.steps),
+              ...(screenshot
+                ? {
+                    screenshot_base64: screenshot.base64,
+                    screenshot_mime_type: screenshot.mimeType,
+                  }
+                : {}),
             },
             boundFetch,
             sig
@@ -991,9 +1004,15 @@ export class StudioApp {
     this.announce('Synthesizing surgical remediation patch with Gemini…');
 
     try {
+      const cleanBeforeHtml = stripProbeArtifactsFromHtml(this.activeTarget.html);
+      const screenshot = await captureHtmlViewportScreenshot(cleanBeforeHtml, {
+        width: Math.round(beforeSnap.viewport_width || 1024),
+        height: Math.round(beforeSnap.viewport_height || 430),
+      });
+
       const res = await requestRemediation(
         {
-          original_html: stripProbeArtifactsFromHtml(this.activeTarget.html),
+          original_html: cleanBeforeHtml,
           target_title: this.activeTarget.title,
           user_goal: this.activeTarget.user_goal,
           persona_id: this.selectedPersona,
@@ -1001,6 +1020,12 @@ export class StudioApp {
           probe: beforeSnap,
           triage_summary: this.triageState.before.result,
           failed_trace: serializeFailedTrace(this.personaState.before.steps),
+          ...(screenshot
+            ? {
+                screenshot_base64: screenshot.base64,
+                screenshot_mime_type: screenshot.mimeType,
+              }
+            : {}),
         },
         boundFetch,
         controller.signal
