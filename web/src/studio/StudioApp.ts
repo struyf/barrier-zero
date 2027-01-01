@@ -12,6 +12,7 @@ import {
   MAX_CUSTOM_HTML_BYTES,
   TargetApiError,
   buildAwaitingRemediationHtml,
+  buildExternalUrlUserGoal,
   fetchExternalTarget,
   fetchShowcaseTargets,
   utf8ByteLength,
@@ -34,6 +35,7 @@ import {
 import {
   RemediateApiError,
   buildDownloadFilename,
+  buildPrAuditReportMarkdown,
   computeVerificationSummary,
   createInitialRemediationState,
   requestRemediation,
@@ -2174,11 +2176,12 @@ export class StudioApp {
 
     try {
       const res = await fetchExternalTarget(trimmed);
-      const goal = `Navigate ${res.title} via keyboard and verify visual contrast, clipping, and focus accessibility.`;
+      const cleanTitle = res.title.trim() || res.url;
+      const goal = buildExternalUrlUserGoal(cleanTitle, res.url);
       this.activeTarget = {
         id: 'url-target',
         source: 'url',
-        title: res.title,
+        title: cleanTitle,
         category: 'External URL',
         default_persona: 'maya',
         user_goal: goal,
@@ -2187,6 +2190,15 @@ export class StudioApp {
         byte_len: res.byte_len,
         html: res.sanitized_html,
       };
+      const titleInput = this.root.querySelector<HTMLInputElement>('#custom-title-input');
+      const goalInput = this.root.querySelector<HTMLInputElement>('#custom-goal-input');
+      const htmlArea = this.root.querySelector<HTMLTextAreaElement>('#custom-html-textarea');
+      if (titleInput) titleInput.value = cleanTitle;
+      if (goalInput) goalInput.value = goal;
+      if (htmlArea) {
+        htmlArea.value = res.sanitized_html;
+        this.updateCustomByteCounter(res.sanitized_html);
+      }
       this.cancelActiveRuns();
       this.globalNotice = null;
       this.quickDemoState = createInitialQuickDemoState();
@@ -2208,22 +2220,22 @@ export class StudioApp {
       this.syncClarityPersonaPills();
       this.renderAfterPreviewCard();
       this.renderViewportThoughtPills();
-      this.updateStageSubtitles(res.title, 'Waiting for patch');
+      this.updateStageSubtitles(cleanTitle, 'Waiting for patch');
       this.renderAfterPlaceholderTelemetry();
       this.closeCustomDrawer();
       this.showBanner(
         'success',
-        `Loaded "${res.title}" (${formatKb(res.byte_len)}) with SSRF & script sanitization active.`
+        `Loaded "${cleanTitle}" (${formatKb(res.byte_len)}) with SSRF & script sanitization active.`
       );
 
       await this.waitAnimationFrame();
       await Promise.allSettled([
         this.loadBeforeHtml(res.sanitized_html),
-        this.loadAfterHtml(buildAwaitingRemediationHtml(res.title, goal), {
+        this.loadAfterHtml(buildAwaitingRemediationHtml(cleanTitle, goal), {
           isPlaceholder: true,
         }),
       ]);
-      this.announce(`Fetched and probed external URL: ${res.title}`);
+      this.announce(`Fetched and probed external URL: ${cleanTitle}`);
     } catch (err) {
       const msg =
         err instanceof TargetApiError
@@ -4342,9 +4354,50 @@ export class StudioApp {
       this.announce(`Downloaded ${filename}`);
     });
 
+    host.querySelector<HTMLButtonElement>('#export-pr-report-btn')?.addEventListener('click', () => {
+      this.exportPrAuditReport();
+    });
+
     this.renderAfterPreviewCard();
     this.renderViewportThoughtPills();
     this.updateDrawerBadges();
+  }
+
+  exportPrAuditReport(): string | null {
+    const result = this.remediationState.result;
+    if (!result) return null;
+
+    const personaProfile = PERSONA_PROFILES[this.selectedPersona];
+    const markdown = buildPrAuditReportMarkdown({
+      targetTitle: this.activeTarget.title,
+      targetId: this.activeTarget.id,
+      targetSource: this.activeTarget.source,
+      targetUrl: this.activeTarget.source_url ?? null,
+      userGoal: this.activeTarget.user_goal,
+      viewportMode: this.viewportMode,
+      personaId: this.selectedPersona,
+      personaLabel: `${personaProfile.name} — ${personaProfile.roleTitle}`,
+      decisionModel: this.decisionModelName,
+      reasoningModel: this.reasoningModelName,
+      remediation: result,
+      verification: this.remediationState.verification,
+      beforeSnap: this.getSnapshot('before'),
+      afterSnap: this.getSnapshot('after'),
+      beforeTriage: this.triageState.before.result,
+      afterTriage: this.triageState.after.result,
+      beforePersona: this.personaState.before,
+      afterPersona: this.personaState.after,
+      generatedAtIso: new Date().toISOString(),
+    });
+
+    const slugSource =
+      this.activeTarget.source === 'showcase'
+        ? this.activeTarget.id
+        : this.activeTarget.title || this.activeTarget.id;
+    const filename = buildDownloadFilename(slugSource, 'md');
+    this.triggerTextDownload(filename, markdown, 'text/markdown;charset=utf-8');
+    this.announce(`Exported PR accessibility report: ${filename}`);
+    return markdown;
   }
 
   private maybeSurfaceGlobalNotice(err: unknown, sourceStage: string): void {

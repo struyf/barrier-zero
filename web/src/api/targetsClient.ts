@@ -96,6 +96,12 @@ export async function fetchExternalTarget(
   return payload;
 }
 
+export function buildExternalUrlUserGoal(title: string, fallbackUrl?: string): string {
+  const normalizedTitle = title.replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+  const label = normalizedTitle || fallbackUrl?.trim() || 'this webpage';
+  return `Navigate "${label}" cleanly via keyboard and screen reader, check contrast and touch targets, and activate primary controls without traps.`;
+}
+
 export function buildAwaitingRemediationHtml(title: string, userGoal: string): string {
   const safeTitle = title
     .replace(/&/g, '&amp;')

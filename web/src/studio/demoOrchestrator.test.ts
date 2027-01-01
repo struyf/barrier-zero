@@ -1968,4 +1968,186 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('exports a PR-ready Markdown report via #export-pr-report-btn with zero network latency and sets a clean site-agnostic user_goal on fetched external URLs', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    const prevCreateObjectUrl = URL.createObjectURL;
+    const prevRevokeObjectUrl = URL.revokeObjectURL;
+
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    let capturedBlob: Blob | null = null;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      capturedBlob = blob;
+      return 'blob:http://localhost/pr-report-md';
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      // 1. Start on Civic Portal with Winter Heating Assistance goal in activeTarget and drawer input
+      const civicGoal =
+        'Open the Winter Heating Assistance instructions, dismiss the dialog via Escape, and submit the application.';
+      (
+        app as unknown as {
+          activeTarget: {
+            id: string;
+            source: 'showcase' | 'custom' | 'url';
+            title: string;
+            category: string;
+            default_persona: 'maya' | 'arthur' | 'amina';
+            user_goal: string;
+            naive_linter_score: number | null;
+            byte_len: number;
+            html: string;
+          };
+        }
+      ).activeTarget = {
+        id: 'civic-permit',
+        source: 'showcase',
+        title: 'Municipal Housing & Utility Assistance Portal',
+        category: 'Civic',
+        default_persona: 'maya',
+        user_goal: civicGoal,
+        naive_linter_score: 96,
+        byte_len: 120,
+        html: '<!doctype html><html><body><h1>Civic</h1></body></html>',
+      };
+      app.openCustomDrawer();
+      const goalInput = root.querySelector<HTMLInputElement>('#custom-goal-input')!;
+      expect(goalInput.value).toBe(civicGoal);
+
+      // Stub iframe mounting so handleFetchPublicUrl runs deterministically in jsdom
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            mountHtml: (h: string) => Promise<ProbeSnapshot>;
+          };
+        }
+      ).beforeBridge;
+      const afterBridge = (
+        app as unknown as {
+          afterBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            mountHtml: (h: string) => Promise<ProbeSnapshot>;
+          };
+        }
+      ).afterBridge;
+      vi.spyOn(beforeBridge, 'mountHtml').mockImplementation(async () => {
+        beforeBridge.lastSnapshot = BEFORE_SNAP;
+        return BEFORE_SNAP;
+      });
+      vi.spyOn(afterBridge, 'mountHtml').mockImplementation(async () => {
+        afterBridge.lastSnapshot = AFTER_SNAP;
+        return AFTER_SNAP;
+      });
+
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          url: 'https://news.ycombinator.com/',
+          title: 'Hacker News',
+          sanitized_html: '<!doctype html><html><body><h1>Hacker News</h1><a href="/newest">new</a></body></html>',
+          byte_len: 86,
+        }),
+      });
+      globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+      // 2. Fetch external URL via handleFetchPublicUrl
+      await (
+        app as unknown as { handleFetchPublicUrl: (url: string) => Promise<void> }
+      ).handleFetchPublicUrl('https://news.ycombinator.com/');
+
+      const expectedGoal =
+        'Navigate "Hacker News" cleanly via keyboard and screen reader, check contrast and touch targets, and activate primary controls without traps.';
+      expect(app.getActiveTarget().source).toBe('url');
+      expect(app.getActiveTarget().source_url).toBe('https://news.ycombinator.com/');
+      expect(app.getActiveTarget().user_goal).toBe(expectedGoal);
+      expect(app.getActiveTarget().user_goal).not.toContain('Winter Heating Assistance');
+      expect(root.querySelector<HTMLInputElement>('#custom-goal-input')?.value).toBe(expectedGoal);
+
+      // 3. Populate remediation + verification state and click #export-pr-report-btn
+      (app as unknown as { triageState: { before: { result: TriageResponse | null }; after: { result: TriageResponse | null } } }).triageState.before.result =
+        BEFORE_TRIAGE;
+      (app as unknown as { triageState: { before: { result: TriageResponse | null }; after: { result: TriageResponse | null } } }).triageState.after.result =
+        AFTER_TRIAGE;
+      (app as unknown as { remediationState: Record<string, unknown> }).remediationState = {
+        phase: 'verified',
+        deepRepair: false,
+        autoVerify: true,
+        result: SAMPLE_REMEDIATION,
+        error: null,
+        completedAt: '12:00:00',
+        verification: computeVerificationSummary({
+          beforeSnap: BEFORE_SNAP,
+          afterSnap: AFTER_SNAP,
+          beforeTriage: BEFORE_TRIAGE,
+          afterTriage: AFTER_TRIAGE,
+          beforePersona: { ...createInitialPersonaSession('maya', 6), status: 'blocked' },
+          afterPersona: { ...createInitialPersonaSession('maya', 6), status: 'goal_reached' },
+        }),
+      };
+      (app as unknown as { renderRemediationPanel: () => void }).renderRemediationPanel();
+
+      const exportBtn = root.querySelector<HTMLButtonElement>('#export-pr-report-btn');
+      expect(exportBtn).not.toBeNull();
+      expect(exportBtn?.textContent?.trim()).toBe('Export PR Report (.md)');
+
+      let downloadedFilename = '';
+      const origCreateElement = dom.window.document.createElement.bind(dom.window.document);
+      vi.spyOn(dom.window.document, 'createElement').mockImplementation(((tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'a') {
+          vi.spyOn(el as HTMLAnchorElement, 'click').mockImplementation(() => {
+            downloadedFilename = (el as HTMLAnchorElement).download;
+          });
+        }
+        return el;
+      }) as typeof dom.window.document.createElement);
+
+      const fetchCallsBeforeExport = fetchSpy.mock.calls.length;
+      exportBtn!.click();
+
+      // Zero network latency on export
+      expect(fetchSpy.mock.calls.length).toBe(fetchCallsBeforeExport);
+      expect(downloadedFilename).toBe('barrierzero-hacker-news-accessibility-report.md');
+      expect(capturedBlob).not.toBeNull();
+      expect(capturedBlob!.type).toContain('text/markdown');
+
+      const exportedText = await new Promise<string>((resolve, reject) => {
+        const reader = new dom.window.FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+        reader.readAsText(capturedBlob!);
+      });
+      expect(exportedText).toContain('# BarrierZero Accessibility Audit & Remediation Report');
+      expect(exportedText).toContain('External URL — https://news.ycombinator.com/');
+      expect(exportedText).toContain('## Calibrated Gemini Decision-2 Rubric Table');
+      expect(exportedText).toContain('## Surgical Fixes Applied');
+      expect(exportedText).toContain('## Autonomous Persona Evidence');
+      expect(exportedText).toContain('```diff\n--- a/target.html');
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.fetch = prevFetch;
+      URL.createObjectURL = prevCreateObjectUrl;
+      URL.revokeObjectURL = prevRevokeObjectUrl;
+      dom.window.close();
+    }
+  });
 });

@@ -291,6 +291,14 @@ export function renderRemediationPanelMarkup(opts: RemediationPanelRenderOptions
                 <button type="button" class="btn btn-sm btn-accent" id="download-html-btn">
                   Download .html
                 </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="export-pr-report-btn"
+                  title="Download a GitHub PR-ready Markdown accessibility audit report with metrics, rubrics, fixes, and diff"
+                >
+                  Export PR Report (.md)
+                </button>
               </div>
             </div>
             <div class="diff-code-scroll" role="region" aria-label="Syntax-highlighted unified git diff" tabindex="0">

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   RemediateApiError,
   buildDownloadFilename,
+  buildPrAuditReportMarkdown,
   computeVerificationSummary,
   createInitialRemediationState,
   parseUnifiedDiff,
@@ -226,6 +227,15 @@ describe('remediateClient', () => {
     expect(buildDownloadFilename('Transit Kiosk!', 'html')).toBe(
       'barrierzero-transit-kiosk-remediated.html'
     );
+    expect(buildDownloadFilename('civic-permit', 'md')).toBe(
+      'barrierzero-civic-permit-accessibility-report.md'
+    );
+    expect(buildDownloadFilename('Example Domain!', 'md')).toBe(
+      'barrierzero-example-domain-accessibility-report.md'
+    );
+    expect(buildDownloadFilename('   ', 'md')).toBe(
+      'barrierzero-target-accessibility-report.md'
+    );
 
     const state = {
       ...createInitialRemediationState(),
@@ -272,6 +282,8 @@ describe('remediateClient', () => {
     expect(html).toContain('CLOSED-LOOP PROOF: RESOLVED');
     expect(html).toContain('Download .patch');
     expect(html).toContain('Download .html');
+    expect(html).toContain('id="export-pr-report-btn"');
+    expect(html).toContain('Export PR Report (.md)');
     expect(html).toContain('diff-add');
     expect(html).toContain('diff-del');
   });
@@ -413,5 +425,290 @@ describe('remediateClient', () => {
       code: 'gemini_quota_exceeded',
       retryAfterSeconds: 20,
     });
+  });
+
+  it('builds a complete PR-ready Markdown accessibility audit report with all 6 sections, rubric table, and diff fence', () => {
+    const beforePersona = {
+      ...createInitialPersonaSession('maya', 6),
+      status: 'blocked' as const,
+      current_step: 2,
+      final_barrier_summary: 'Upload modal traps keyboard focus | Escape does not dismiss it.',
+      steps: [
+        {
+          step_index: 1,
+          max_steps: 6,
+          timestamp: '10:00:01',
+          slot: 'before' as const,
+          persona_id: 'maya' as const,
+          interaction_id: 'int_b1',
+          previous_interaction_id: null,
+          model: 'gemini-helium',
+          latency_ms: 220,
+          action: 'ENTER' as const,
+          target_node_id: 'bz-4',
+          persona_thought: 'Opening help modal.',
+          spoken_screen_reader: 'Button, unlabeled',
+          barrier_summary: null,
+          dom_effect: 'Opened modal',
+          previous_node_id: 'bz-3',
+          active_node_id: 'bz-4',
+          modal_trap_detected: true,
+          defect_count: 2,
+          usage: {
+            total_tokens: 100,
+            total_input_tokens: 80,
+            total_cached_tokens: 0,
+            total_output_tokens: 20,
+            total_thought_tokens: 0,
+          },
+        },
+        {
+          step_index: 2,
+          max_steps: 6,
+          timestamp: '10:00:02',
+          slot: 'before' as const,
+          persona_id: 'maya' as const,
+          interaction_id: 'int_b2',
+          previous_interaction_id: 'int_b1',
+          model: 'gemini-helium',
+          latency_ms: 210,
+          action: 'BLOCKED' as const,
+          target_node_id: null,
+          persona_thought: 'Cannot escape modal.',
+          spoken_screen_reader: 'Trapped in dialog',
+          barrier_summary: 'Upload modal traps keyboard focus | Escape does not dismiss it.',
+          dom_effect: null,
+          previous_node_id: 'bz-4',
+          active_node_id: 'bz-4',
+          modal_trap_detected: true,
+          defect_count: 2,
+          usage: {
+            total_tokens: 110,
+            total_input_tokens: 85,
+            total_cached_tokens: 0,
+            total_output_tokens: 25,
+            total_thought_tokens: 0,
+          },
+        },
+      ],
+    };
+
+    const afterPersona = {
+      ...createInitialPersonaSession('maya', 6),
+      status: 'goal_reached' as const,
+      current_step: 2,
+      steps: [
+        {
+          step_index: 1,
+          max_steps: 6,
+          timestamp: '10:00:10',
+          slot: 'after' as const,
+          persona_id: 'maya' as const,
+          interaction_id: 'int_a1',
+          previous_interaction_id: null,
+          model: 'gemini-helium',
+          latency_ms: 190,
+          action: 'ESCAPE' as const,
+          target_node_id: null,
+          persona_thought: 'Dismissed modal cleanly with Escape.',
+          spoken_screen_reader: 'Dialog closed. Focus returned to Help button.',
+          barrier_summary: null,
+          dom_effect: 'Modal dismissed',
+          previous_node_id: 'bz-4',
+          active_node_id: 'bz-2',
+          modal_trap_detected: false,
+          defect_count: 0,
+          usage: {
+            total_tokens: 95,
+            total_input_tokens: 75,
+            total_cached_tokens: 0,
+            total_output_tokens: 20,
+            total_thought_tokens: 0,
+          },
+        },
+        {
+          step_index: 2,
+          max_steps: 6,
+          timestamp: '10:00:11',
+          slot: 'after' as const,
+          persona_id: 'maya' as const,
+          interaction_id: 'int_a2',
+          previous_interaction_id: 'int_a1',
+          model: 'gemini-helium',
+          latency_ms: 185,
+          action: 'GOAL_REACHED' as const,
+          target_node_id: null,
+          persona_thought: 'Submitted the housing application cleanly with keyboard focus intact.',
+          spoken_screen_reader: 'Application submitted.',
+          barrier_summary: null,
+          dom_effect: null,
+          previous_node_id: 'bz-2',
+          active_node_id: 'bz-6',
+          modal_trap_detected: false,
+          defect_count: 0,
+          usage: {
+            total_tokens: 95,
+            total_input_tokens: 75,
+            total_cached_tokens: 0,
+            total_output_tokens: 20,
+            total_thought_tokens: 0,
+          },
+        },
+      ],
+    };
+
+    const verification = computeVerificationSummary({
+      beforeSnap: SAMPLE_BEFORE_SNAP,
+      afterSnap: SAMPLE_AFTER_SNAP,
+      beforeTriage: SAMPLE_BEFORE_TRIAGE,
+      afterTriage: SAMPLE_AFTER_TRIAGE,
+      beforePersona,
+      afterPersona,
+    });
+
+    const unifiedDiff = [
+      '--- a/target.html',
+      '+++ b/target.html',
+      '@@ -10,3 +10,4 @@',
+      ' <div role="dialog">',
+      '-  <button>×</button>',
+      '+  <button type="button" aria-label="Close dialog">×</button>',
+      '+  <script>document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });</script>',
+      ' </div>',
+    ].join('\n');
+
+    const md = buildPrAuditReportMarkdown({
+      targetTitle: 'Municipal Housing & Utility Assistance Portal',
+      targetId: 'civic-permit',
+      targetSource: 'showcase',
+      userGoal: 'Dismiss the help dialog and submit the application.',
+      viewportMode: 'mobile_360',
+      personaId: 'maya',
+      personaLabel: 'Maya — Screen-Reader & Keyboard Navigator',
+      decisionModel: 'gemini-decision-2',
+      reasoningModel: 'gemini-helium',
+      remediation: {
+        model_used: 'gemini-4-neon',
+        escalated: true,
+        escalation_reason: 'Compound modal trap and multi-rubric severity >= 1.5',
+        latency_ms: 2150,
+        patched_html: '<!doctype html><html><body>Fixed</body></html>',
+        change_summary: 'Added Escape dismissal, labeled icon close button, and simplified ordinance copy.',
+        fixes_applied: [
+          'Attach document-level Escape key listener to dismiss modal',
+          'Add aria-label="Close dialog" to icon-only close control',
+        ],
+        unified_diff: unifiedDiff,
+        diff_stats: { additions: 2, deletions: 1, hunks: 1 },
+        usage: {
+          total_tokens: 1200,
+          total_input_tokens: 800,
+          total_cached_tokens: 0,
+          total_output_tokens: 400,
+          total_thought_tokens: 100,
+        },
+      },
+      verification,
+      beforeSnap: SAMPLE_BEFORE_SNAP,
+      afterSnap: SAMPLE_AFTER_SNAP,
+      beforeTriage: SAMPLE_BEFORE_TRIAGE,
+      afterTriage: SAMPLE_AFTER_TRIAGE,
+      beforePersona,
+      afterPersona,
+      generatedAtIso: '2026-10-15T12:00:00.000Z',
+    });
+
+    // (a) Target metadata including escalation reason
+    expect(md).toContain('# BarrierZero Accessibility Audit & Remediation Report');
+    expect(md).toContain('## Target Metadata');
+    expect(md).toContain('- **Target:** Municipal Housing & Utility Assistance Portal');
+    expect(md).toContain('- **Source:** Showcase Target (`civic-permit`)');
+    expect(md).toContain('- **Viewport Mode:** Compact 360px (`mobile_360`)');
+    expect(md).toContain('- **Persona:** Maya — Screen-Reader & Keyboard Navigator');
+    expect(md).toContain(
+      'Triage `gemini-decision-2` · Persona `gemini-helium` · Remediation `gemini-4-neon` (escalated: Compound modal trap and multi-rubric severity >= 1.5)'
+    );
+    expect(md).toContain('- **Generated:** 2026-10-15T12:00:00.000Z');
+
+    // (b) Closed-Loop Verification Summary
+    expect(md).toContain('## Closed-Loop Verification Summary');
+    expect(md).toContain('✅ **RESOLVED**');
+    expect(md).toContain('| **DOM Physics Defects** | 2 | 0 | -2 |');
+    expect(md).toContain('| **Focus Escapability** | `trapped` | `escapable` | Resolved (`trapped` → `escapable`) |');
+    expect(md).toContain('| **Autonomous Persona** | BLOCKED | GOAL REACHED | BLOCKED → GOAL REACHED |');
+
+    // (c) Calibrated Gemini Decision-2 Rubric Table (all 4 rubrics + deltas + confidence)
+    expect(md).toContain('## Calibrated Gemini Decision-2 Rubric Table');
+    expect(md).toContain('| Rubric | Before | After | Delta | Confidence (Before → After) |');
+    expect(md).toContain(
+      '| **Focus Escapability** (`focus_escapability`) | `trapped` | `escapable` | Resolved (`trapped` → `escapable`) | 96% → 98% |'
+    );
+    expect(md).toContain(
+      '| **Visual Clipping** (`visual_clipping`) | 1.70 / 2.00 | 0.08 / 2.00 | -1.62 | 85% → 94% |'
+    );
+    expect(md).toContain(
+      '| **Screen-Reader Clarity** (`screen_reader_clarity`) | 1.85 / 2.00 | 0.06 / 2.00 | -1.79 | 90% → 95% |'
+    );
+    expect(md).toContain(
+      '| **Plain-Language Clarity** (`plain_language_clarity`) | 1.60 / 2.00 | 0.10 / 2.00 | -1.50 | 78% → 92% |'
+    );
+
+    // (d) Surgical Fixes Applied
+    expect(md).toContain('## Surgical Fixes Applied');
+    expect(md).toContain(
+      'Added Escape dismissal, labeled icon close button, and simplified ordinance copy.'
+    );
+    expect(md).toContain('- [x] Attach document-level Escape key listener to dismiss modal');
+    expect(md).toContain('- [x] Add aria-label="Close dialog" to icon-only close control');
+
+    // (e) Autonomous Persona Evidence (pipe escaped cleanly)
+    expect(md).toContain('## Autonomous Persona Evidence');
+    expect(md).toContain(
+      '- **Before (Original Page):** **BLOCKED** (2/6 steps) — Upload modal traps keyboard focus \\| Escape does not dismiss it.'
+    );
+    expect(md).toContain(
+      '- **After (Remediated Page):** **GOAL REACHED** (2/6 steps) — Submitted the housing application cleanly with keyboard focus intact.'
+    );
+
+    // (f) Complete Unified Git Diff inside fenced ```diff block
+    expect(md).toContain('## Unified Git Diff');
+    expect(md).toContain('Patch footprint: `+2` / `-1` across 1 hunk (2150 ms).');
+    expect(md).toContain(`\`\`\`diff\n${unifiedDiff}\n\`\`\``);
+  });
+
+  it('handles external URL metadata, non-escalated model, partial/missing triage, and backtick-safe diff fencing', () => {
+    const diffWithTicks = '--- a/target.html\n+++ b/target.html\n@@ -1,1 +1,1 @@\n-```\n+<code></code>';
+    const md = buildPrAuditReportMarkdown({
+      targetTitle: 'Hacker News',
+      targetId: 'url-target',
+      targetSource: 'url',
+      targetUrl: 'https://news.ycombinator.com/',
+      viewportMode: 'desktop',
+      personaId: 'arthur',
+      remediation: {
+        model_used: 'gemini-helium',
+        escalated: false,
+        latency_ms: 950,
+        patched_html: '<!doctype html><html><body>OK</body></html>',
+        change_summary: 'Increased link touch targets.',
+        fixes_applied: [],
+        unified_diff: diffWithTicks,
+        usage: {
+          total_tokens: 400,
+          total_input_tokens: 250,
+          total_cached_tokens: 0,
+          total_output_tokens: 150,
+          total_thought_tokens: 0,
+        },
+      },
+    });
+
+    expect(md).toContain('- **Source:** External URL — https://news.ycombinator.com/');
+    expect(md).toContain('Remediation `gemini-helium`');
+    expect(md).not.toContain('escalated:');
+    expect(md).toContain('- [x] Applied minimal HTML/CSS/ARIA remediation patch.');
+    expect(md).toContain('- **Before (Original Page):** Not executed before remediation.');
+    expect(md).toContain('- **After (Remediated Page):** Not executed after remediation.');
+    expect(md).toContain(`\`\`\`\`diff\n${diffWithTicks}\n\`\`\`\``);
   });
 });
