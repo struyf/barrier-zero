@@ -31,7 +31,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
 };
 
-pub const MAX_API_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_API_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_ROUTER_BODY_BYTES: usize = 1024 * 1024;
 
 pub const BRANDED_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="7" fill="#09090b" stroke="#3f3f46" stroke-width="1.5"/><text x="16" y="21.5" text-anchor="middle" fill="#fafafa" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15.5" font-weight="800" letter-spacing="-0.8">B0</text></svg>"##;
@@ -1601,7 +1601,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remediate_endpoint_returns_413_when_clean_html_exceeds_128_kb_without_calling_gemini() {
+    async fn remediate_endpoint_returns_413_when_clean_html_exceeds_256_kb_without_calling_gemini() {
         use axum::{routing::post as axum_post, Json as AxumJson, Router as AxumRouter};
         use serde_json::json;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1644,7 +1644,7 @@ mod tests {
 
         let app = build_api_router(state);
 
-        // Build ~140 KB clean HTML (exceeds 128 KB rewrite cap, stays below 256 KB API body cap)
+        // Build ~268 KB clean HTML (exceeds 256 KB surgical cap, stays below 512 KB API body cap)
         let filler = "x".repeat(crate::remediate::MAX_REMEDIATE_HTML_BYTES + 12 * 1024);
         let oversized_html = format!("<!doctype html><html><body><p>{filler}</p></body></html>");
         let payload = json!({
@@ -1668,13 +1668,13 @@ mod tests {
             serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(body["code"], "payload_too_large");
         let err_msg = body["error"].as_str().expect("error string");
-        assert!(err_msg.contains("128 KB live single-document rewrite limit"));
+        assert!(err_msg.contains("256 KB live surgical remediation limit"));
         assert!(err_msg.contains("Inspect DOM barriers & Rubric Scores directly"));
         assert!(err_msg.contains("URL / HTML"));
         assert_eq!(
             upstream_calls.load(Ordering::SeqCst),
             0,
-            "Gemini must not be invoked when HTML exceeds 128 KB cap"
+            "Gemini must not be invoked when HTML exceeds 256 KB cap"
         );
 
         server_handle.abort();

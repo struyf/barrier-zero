@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::time::Instant;
 
-pub const MAX_REMEDIATE_HTML_BYTES: usize = 128 * 1024;
+pub const MAX_REMEDIATE_HTML_BYTES: usize = 256 * 1024;
+const FULL_REWRITE_FALLBACK_MAX_BYTES: usize = 128 * 1024;
 
 const DIFF_CONTEXT_LINES: usize = 3;
 const MAX_LCS_CELLS: usize = 2_000_000;
@@ -19,7 +20,7 @@ pub fn validate_remediate_html_size(clean_original_html: &str) -> Result<(), Str
     if clean_original_html.len() > MAX_REMEDIATE_HTML_BYTES {
         let size_kb = clean_original_html.len() as f64 / 1024.0;
         return Err(format!(
-            "Page HTML ({size_kb:.1} KB) exceeds the 128 KB live single-document rewrite limit. Inspect DOM barriers & Rubric Scores directly, or paste a focused HTML section (< 128 KB) in URL / HTML."
+            "Page HTML ({size_kb:.1} KB) exceeds the 256 KB live surgical remediation limit. Inspect DOM barriers & Rubric Scores directly, or paste a focused HTML section (< 256 KB) in URL / HTML."
         ));
     }
     Ok(())
@@ -63,6 +64,10 @@ pub struct RemediateResponse {
     pub fixes_applied: Vec<String>,
     pub unified_diff: String,
     pub diff_stats: DiffStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch_strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edits_applied: Option<usize>,
     pub usage: TokenUsage,
 }
 
@@ -82,8 +87,26 @@ where
     Ok(opt.unwrap_or_default())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HtmlEdit {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub search: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub replace: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurgicalApplyOutcome {
+    pub patched_html: String,
+    pub applied_count: usize,
+    pub failed_count: usize,
+    pub total_count: usize,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawRemediationOutput {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    edits: Vec<HtmlEdit>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     patched_html: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -212,6 +235,43 @@ pub fn remediate_json_schema() -> Value {
             }
         },
         "required": ["patched_html", "change_summary", "fixes_applied"]
+    })
+}
+
+/// Compact JSON Schema for fast surgical search/replace edits (~80-90% fewer output tokens).
+pub fn remediate_edits_json_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "edits": {
+                "type": "array",
+                "description": "Ordered list of 2 to 14 minimal, verbatim search/replace hunks applied directly to ORIGINAL_HTML.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "search": {
+                            "type": "string",
+                            "description": "Exact verbatim multi-line snippet from ORIGINAL_HTML (1 to 30 lines, matching indentation)."
+                        },
+                        "replace": {
+                            "type": "string",
+                            "description": "Replacement multi-line HTML/CSS/ARIA/JS snippet preserving indentation. Never include data-bz-id, data-bz-expanded, or data-bz-probe."
+                        }
+                    },
+                    "required": ["search", "replace"]
+                }
+            },
+            "change_summary": {
+                "type": "string",
+                "description": "Concise 1-2 sentence summary of root-cause barriers resolved."
+            },
+            "fixes_applied": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "List of 3 to 8 concrete surgical fixes applied."
+            }
+        },
+        "required": ["edits", "change_summary", "fixes_applied"]
     })
 }
 
@@ -547,6 +607,137 @@ pub fn build_remediation_interaction_request(
             "thinking_level": thinking_level,
             "temperature": 0.15
         })),
+    }
+}
+
+pub fn surgical_remediation_system_instruction() -> String {
+    remediation_system_instruction()
+        .replace(
+            "Your task is to synthesize a MINIMAL, SURGICAL, COMPLETE self-contained HTML5 document (`<!doctype html> ... </html>`)",
+            "Your task is to synthesize 2 to 14 compact, VERBATIM SEARCH/REPLACE EDITS (`edits`) against `ORIGINAL_HTML`",
+        )
+        .replace(
+            "7. NEVER include `data-bz-id`, `data-bz-expanded`, or `<script data-bz-probe>` artifacts in `patched_html`, and NEVER wrap `patched_html` in Markdown fences.",
+            "7. SURGICAL HUNK RULES: Emit ONLY targeted `{ \"search\", \"replace\" }` hunks for CSS, HTML, copy, and JS that need fixes. Copy each `search` VERBATIM from `ORIGINAL_HTML` with unique surrounding lines; never echo untouched sections, never include `data-bz-id`, `data-bz-expanded`, or `<script data-bz-probe>`, and never wrap in Markdown fences.",
+        )
+}
+
+pub fn format_surgical_remediation_prompt(req: &RemediateRequest, clean_original_html: &str) -> String {
+    format_remediation_prompt(req, clean_original_html).replace(
+        "FORMATTING REQUIREMENT: Preserve multi-line \\n line breaks and matching indentation from ORIGINAL_HTML. Keep untouched lines identical; do NOT minify patched_html onto a single line.",
+        "SURGICAL PATCH REQUIREMENT: Return compact verbatim `edits` (`search` / `replace` hunks) against ORIGINAL_HTML instead of echoing unchanged lines. Preserve multi-line \\n line breaks and 2-space indentation inside each `replace` block.",
+    )
+}
+
+pub fn build_surgical_remediation_interaction_request(
+    selection: &ModelSelection,
+    req: &RemediateRequest,
+    clean_original_html: &str,
+) -> CreateInteractionRequest {
+    let thinking_level = if req.deep_repair { "medium" } else { "low" };
+    CreateInteractionRequest {
+        model: selection.model_used.clone(),
+        input: Value::String(format_surgical_remediation_prompt(req, clean_original_html)),
+        system_instruction: Some(surgical_remediation_system_instruction()),
+        previous_interaction_id: None,
+        store: None,
+        response_mime_type: None,
+        response_format: Some(json!({
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": remediate_edits_json_schema()
+        })),
+        generation_config: Some(json!({
+            "thinking_level": thinking_level,
+            "temperature": 0.15
+        })),
+    }
+}
+
+fn line_byte_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            spans.push((start, idx));
+            start = idx + 1;
+        }
+    }
+    spans.push((start, text.len()));
+    spans
+}
+
+fn find_line_window_range(doc: &str, search_lines: &[&str], collapse_ws: bool) -> Option<(usize, usize)> {
+    if search_lines.is_empty() { return None; }
+    let spans = line_byte_spans(doc);
+    if spans.len() < search_lines.len() { return None; }
+    let norm = |s: &str| {
+        if collapse_ws { s.split_whitespace().collect::<Vec<_>>().join(" ") } else { s.trim().to_string() }
+    };
+    let doc_norm: Vec<String> = spans.iter().map(|&(s, e)| norm(&doc[s..e])).collect();
+    let search_norm: Vec<String> = search_lines.iter().map(|l| norm(l)).collect();
+    let win = search_norm.len();
+    for i in 0..=doc_norm.len() - win {
+        if doc_norm[i..i + win] == search_norm[..] {
+            return Some((spans[i].0, spans[i + win - 1].1));
+        }
+    }
+    None
+}
+
+pub fn apply_surgical_edits(clean_original_html: &str, edits: &[HtmlEdit]) -> SurgicalApplyOutcome {
+    let mut doc = clean_original_html.replace("\r\n", "\n").replace('\r', "\n");
+    let mut applied_count = 0usize;
+    let mut failed_count = 0usize;
+
+    for edit in edits {
+        let search_norm = if edit.search.trim_start().starts_with("```") {
+            strip_markdown_code_fences(&edit.search)
+        } else {
+            edit.search.replace("\r\n", "\n").replace('\r', "\n")
+        };
+        let replace_norm = if edit.replace.trim_start().starts_with("```") {
+            strip_markdown_code_fences(&edit.replace)
+        } else {
+            edit.replace.replace("\r\n", "\n").replace('\r', "\n")
+        };
+        if search_norm.trim().is_empty() {
+            failed_count += 1;
+            continue;
+        }
+        if let Some(pos) = doc.find(&search_norm) {
+            let at_line_start = pos == 0 || doc.as_bytes()[pos - 1] == b'\n';
+            let end_pos = pos + search_norm.len();
+            let at_line_end = end_pos == doc.len() || doc.as_bytes()[end_pos] == b'\n';
+            if at_line_start && at_line_end {
+                doc.replace_range(pos..end_pos, &replace_norm);
+                applied_count += 1;
+                continue;
+            }
+        }
+        let s_trim = search_norm.strip_suffix('\n').unwrap_or(&search_norm);
+        let r_trim = replace_norm.strip_suffix('\n').unwrap_or(&replace_norm);
+        let s_lines: Vec<&str> = s_trim.split('\n').collect();
+        if let Some((start, end)) = find_line_window_range(&doc, &s_lines, false)
+            .or_else(|| find_line_window_range(&doc, &s_lines, true))
+        {
+            doc.replace_range(start..end, r_trim);
+            applied_count += 1;
+            continue;
+        }
+        if let Some(pos) = doc.find(&search_norm) {
+            doc.replace_range(pos..pos + search_norm.len(), &replace_norm);
+            applied_count += 1;
+            continue;
+        }
+        failed_count += 1;
+    }
+
+    SurgicalApplyOutcome {
+        patched_html: strip_probe_artifacts(&doc),
+        applied_count,
+        failed_count,
+        total_count: edits.len(),
     }
 }
 
@@ -1666,17 +1857,79 @@ pub async fn run_remediation(
         &req.failed_trace,
     );
 
-    let interaction_req =
-        build_remediation_interaction_request(&selection, req, &clean_original_html);
-
     let started = Instant::now();
-    let resp = gemini.create_interaction(&interaction_req).await?;
+    let surgical_req =
+        build_surgical_remediation_interaction_request(&selection, req, &clean_original_html);
+    let primary_resp = gemini.create_interaction(&surgical_req).await?;
+
+    if let Some(raw_text) = primary_resp.extract_text() {
+        let cleaned_json = strip_markdown_code_fences(&raw_text);
+        if let Ok(raw_out) = serde_json::from_str::<RawRemediationOutput>(&cleaned_json) {
+            if !raw_out.edits.is_empty() {
+                let outcome = apply_surgical_edits(&clean_original_html, &raw_out.edits);
+                let is_large = clean_original_html.len() > FULL_REWRITE_FALLBACK_MAX_BYTES;
+                let all_ok = outcome.failed_count == 0 && outcome.applied_count > 0;
+                let large_ok = is_large && outcome.applied_count > 0 && outcome.applied_count * 5 >= outcome.total_count * 3;
+                let html_ok = outcome.patched_html.contains('<') && outcome.patched_html.contains('>') && outcome.patched_html != clean_original_html;
+                if (all_ok || large_ok) && html_ok {
+                    let change_summary = {
+                        let s = raw_out.change_summary.trim();
+                        if s.is_empty() {
+                            "Applied surgical accessibility, responsive layout, contrast, and plain-language fixes.".to_string()
+                        } else {
+                            s.chars().take(500).collect()
+                        }
+                    };
+                    let fixes_applied: Vec<String> = raw_out.fixes_applied.into_iter()
+                        .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(12).collect();
+                    let (unified_diff, diff_stats) = compute_unified_diff(&clean_original_html, &outcome.patched_html);
+                    return Ok(RemediateResponse {
+                        model_used: selection.model_used,
+                        escalated: selection.escalated,
+                        escalation_reason: selection.escalation_reason,
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        patched_html: outcome.patched_html,
+                        change_summary,
+                        fixes_applied,
+                        unified_diff,
+                        diff_stats,
+                        patch_strategy: Some("surgical_hunks".to_string()),
+                        edits_applied: Some(outcome.applied_count),
+                        usage: primary_resp.usage.unwrap_or_default(),
+                    });
+                }
+            } else if !raw_out.patched_html.trim().is_empty() {
+                let parsed = parse_remediation_model_output(&raw_text)?;
+                let patched_html = ensure_multiline_patched_html(&clean_original_html, &parsed.patched_html);
+                let (unified_diff, diff_stats) = compute_unified_diff(&clean_original_html, &patched_html);
+                return Ok(RemediateResponse {
+                    model_used: selection.model_used,
+                    escalated: selection.escalated,
+                    escalation_reason: selection.escalation_reason,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    patched_html,
+                    change_summary: parsed.change_summary,
+                    fixes_applied: parsed.fixes_applied,
+                    unified_diff,
+                    diff_stats,
+                    patch_strategy: Some("full_rewrite".to_string()),
+                    edits_applied: None,
+                    usage: primary_resp.usage.unwrap_or_default(),
+                });
+            }
+        }
+    }
+
+    if clean_original_html.len() > FULL_REWRITE_FALLBACK_MAX_BYTES {
+        return Err(GeminiError::Decode(
+            "Surgical patch hunks did not cleanly match this large (>128 KB) document.".to_string(),
+        ));
+    }
+
+    let fallback_req = build_remediation_interaction_request(&selection, req, &clean_original_html);
+    let fallback_resp = gemini.create_interaction(&fallback_req).await?;
     let latency_ms = started.elapsed().as_millis() as u64;
-
-    let raw_text = resp
-        .extract_text()
-        .ok_or(GeminiError::EmptyOutput("remediation json"))?;
-
+    let raw_text = fallback_resp.extract_text().ok_or(GeminiError::EmptyOutput("remediation json"))?;
     let parsed = parse_remediation_model_output(&raw_text)?;
     let patched_html = ensure_multiline_patched_html(&clean_original_html, &parsed.patched_html);
     let (unified_diff, diff_stats) = compute_unified_diff(&clean_original_html, &patched_html);
@@ -1691,7 +1944,9 @@ pub async fn run_remediation(
         fixes_applied: parsed.fixes_applied,
         unified_diff,
         diff_stats,
-        usage: resp.usage.unwrap_or_default(),
+        patch_strategy: Some("full_rewrite_fallback".to_string()),
+        edits_applied: None,
+        usage: fallback_resp.usage.unwrap_or_default(),
     })
 }
 
@@ -2117,16 +2372,38 @@ mod tests {
     }
 
     #[test]
-    fn enforces_128_kb_single_document_remediation_size_cap() {
-        assert_eq!(MAX_REMEDIATE_HTML_BYTES, 128 * 1024);
-
-        let exact_limit = "a".repeat(MAX_REMEDIATE_HTML_BYTES);
-        assert!(validate_remediate_html_size(&exact_limit).is_ok());
-
-        let over_limit = "a".repeat(MAX_REMEDIATE_HTML_BYTES + 1024);
-        let err = validate_remediate_html_size(&over_limit).expect_err("should reject > 128 KB");
-        assert!(err.contains("129.0 KB"));
-        assert!(err.contains("128 KB live single-document rewrite limit"));
+    fn enforces_256_kb_surgical_remediation_size_cap() {
+        assert_eq!(MAX_REMEDIATE_HTML_BYTES, 256 * 1024);
+        assert!(validate_remediate_html_size(&"a".repeat(MAX_REMEDIATE_HTML_BYTES)).is_ok());
+        let err = validate_remediate_html_size(&"a".repeat(MAX_REMEDIATE_HTML_BYTES + 1024))
+            .expect_err("should reject > 256 KB");
+        assert!(err.contains("257.0 KB"));
+        assert!(err.contains("256 KB live surgical remediation limit"));
         assert!(err.contains("URL / HTML"));
+    }
+
+    #[test]
+    fn surgical_edits_schema_and_three_tier_matcher_preserve_untouched_lines() {
+        let schema = remediate_edits_json_schema();
+        assert_eq!(schema["properties"]["edits"]["type"], "array");
+        let original = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <style>\n    .cta { max-width: 120px; overflow: hidden; }\n  </style>\n</head>\n<body>\n  <header>Civic Portal</header>\n  <nav aria-label=\"Primary\">\n    <a href=\"#form\">Housing Form</a>\n  </nav>\n  <main>\n    <p>Resident utility support.</p>\n    <button class=\"icon-close\">×</button>\n    <button class=\"cta\">Submit</button>\n  </main>\n</body>\n</html>";
+        let edits = vec![
+            HtmlEdit {
+                search: "    <button class=\"icon-close\">×</button>".to_string(),
+                replace: "    <button type=\"button\" class=\"icon-close\" aria-label=\"Close dialog\">×</button>".to_string(),
+            },
+            HtmlEdit {
+                search: ".cta { max-width: 120px; overflow: hidden; }".to_string(),
+                replace: "    .cta { min-height: 44px; min-width: 44px; white-space: normal; }".to_string(),
+            },
+        ];
+        let outcome = apply_surgical_edits(original, &edits);
+        assert_eq!(outcome.applied_count, 2);
+        assert_eq!(outcome.failed_count, 0);
+        assert!(outcome.patched_html.contains("aria-label=\"Close dialog\""));
+        assert!(outcome.patched_html.contains("<header>Civic Portal</header>"));
+        assert!(!outcome.patched_html.contains("        .cta"));
+        let (_, stats) = compute_unified_diff(original, &outcome.patched_html);
+        assert_eq!(stats.hunks, 2);
     }
 }

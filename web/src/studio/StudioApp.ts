@@ -2224,10 +2224,10 @@ export class StudioApp {
       this.renderAfterPlaceholderTelemetry();
       this.closeCustomDrawer();
       const sanitizedBytes = new TextEncoder().encode(res.sanitized_html).length;
-      if (sanitizedBytes > 128 * 1024) {
+      if (sanitizedBytes > 256 * 1024) {
         this.showBanner(
           'error',
-          `Loaded "${cleanTitle}" (${formatKb(sanitizedBytes)}). Inspection and triage work now; auto-remediation caps HTML at 128 KB (trim extra markup in Custom HTML to patch).`
+          `Loaded "${cleanTitle}" (${formatKb(sanitizedBytes)}). Inspection and triage work now; auto-remediation caps HTML at 256 KB (trim extra markup in Custom HTML to patch).`
         );
       } else {
         this.showBanner(
