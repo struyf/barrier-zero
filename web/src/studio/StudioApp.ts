@@ -677,6 +677,7 @@ export class StudioApp {
   }
 
   async runFullClosedLoopDemo(): Promise<QuickDemoState> {
+    this.clearBanner();
     if (!this.getSnapshot('before')) {
       this.globalNotice = classifyStudioError(
         new Error('Wait for the Before stage probe to initialize before starting the demo.'),
@@ -921,6 +922,7 @@ export class StudioApp {
   async runRemediation(
     options: { deepRepair?: boolean; autoVerify?: boolean } = {}
   ): Promise<RemediateResponse | null> {
+    this.clearBanner();
     const beforeSnap = this.getSnapshot('before');
     if (!beforeSnap) {
       this.remediationState = {
@@ -1188,6 +1190,7 @@ export class StudioApp {
     slot: StageSlot,
     options: { resetBeforeRun?: boolean; stepDelayMs?: number; externalSignal?: AbortSignal } = {}
   ): Promise<PersonaSessionState> {
+    this.clearBanner();
     if (this.isPersonaRunning()) {
       this.stopPersonaRun();
     }
@@ -2278,6 +2281,7 @@ export class StudioApp {
   }
 
   private clearBanner(): void {
+    if (this.statusBanner === null) return;
     this.statusBanner = null;
     this.renderQuickDemoPanel();
   }
@@ -4303,7 +4307,9 @@ export class StudioApp {
       notice.kind === 'quota' ||
       notice.kind === 'config' ||
       notice.kind === 'unavailable' ||
-      notice.kind === 'network'
+      notice.kind === 'network' ||
+      notice.status === 413 ||
+      notice.code === 'payload_too_large'
     ) {
       this.globalNotice = notice;
       this.renderQuickDemoPanel();

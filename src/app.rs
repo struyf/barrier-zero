@@ -4,7 +4,9 @@ use crate::{
     gemini::{GeminiClient, GeminiError},
     persona::{run_persona_step, PersonaStepRequest, MAX_ALLOWED_STEPS},
     rate_limit::IpRateLimiter,
-    remediate::{run_remediation, RemediateRequest},
+    remediate::{
+        run_remediation, strip_probe_artifacts, validate_remediate_html_size, RemediateRequest,
+    },
     targets::{builtin_targets, TargetsResponse},
     triage::{run_triage, TriageRequest},
     tts::{
@@ -368,12 +370,17 @@ async fn remediate_handler(
         return rate_limit_response();
     }
 
-    if payload.original_html.trim().is_empty() {
+    let clean_original_html = strip_probe_artifacts(&payload.original_html);
+    if clean_original_html.is_empty() {
         return error_response(
             StatusCode::BAD_REQUEST,
             "empty_html",
             "original_html must contain non-empty HTML source to remediate.",
         );
+    }
+
+    if let Err(msg) = validate_remediate_html_size(&clean_original_html) {
+        return error_response(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", msg);
     }
 
     match run_remediation(
@@ -1542,5 +1549,85 @@ mod tests {
         let body2: Value =
             serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(body2["code"], "gemini_not_configured");
+    }
+
+    #[tokio::test]
+    async fn remediate_endpoint_returns_413_when_clean_html_exceeds_128_kb_without_calling_gemini() {
+        use axum::{routing::post as axum_post, Json as AxumJson, Router as AxumRouter};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let calls_counter = upstream_calls.clone();
+
+        let mock_app = AxumRouter::new().route(
+            "/v1beta/interactions",
+            axum_post(move || {
+                let counter = calls_counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    AxumJson(json!({ "id": "unexpected", "status": "completed", "steps": [] }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let mut config = AppConfig::from_env();
+        config.gemini_base_url = format!("http://{addr}");
+        config.gemini_api_key = Some("mock-cap-key-do-not-use".to_string());
+        config.rate_limit_per_min = 30;
+        let gemini = GeminiClient::new(
+            config.gemini_base_url.clone(),
+            config.gemini_api_key.clone(),
+        )
+        .expect("client");
+        let state = AppState {
+            config,
+            gemini,
+            limiter: Arc::new(IpRateLimiter::new(30)),
+            tts_cache: Arc::new(crate::tts::TtsCache::default()),
+        };
+
+        let app = build_api_router(state);
+
+        // Build ~140 KB clean HTML (exceeds 128 KB rewrite cap, stays below 256 KB API body cap)
+        let filler = "x".repeat(crate::remediate::MAX_REMEDIATE_HTML_BYTES + 12 * 1024);
+        let oversized_html = format!("<!doctype html><html><body><p>{filler}</p></body></html>");
+        let payload = json!({
+            "original_html": oversized_html,
+            "user_goal": "Fix page",
+            "deep_repair": false,
+            "probe": {}
+        });
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/remediate")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.99")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["code"], "payload_too_large");
+        let err_msg = body["error"].as_str().expect("error string");
+        assert!(err_msg.contains("128 KB live single-document rewrite limit"));
+        assert!(err_msg.contains("Inspect DOM barriers & Rubric Scores directly"));
+        assert!(err_msg.contains("URL / HTML"));
+        assert_eq!(
+            upstream_calls.load(Ordering::SeqCst),
+            0,
+            "Gemini must not be invoked when HTML exceeds 128 KB cap"
+        );
+
+        server_handle.abort();
     }
 }

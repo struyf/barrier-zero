@@ -8,9 +8,22 @@ use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::time::Instant;
 
+pub const MAX_REMEDIATE_HTML_BYTES: usize = 128 * 1024;
+
 const DIFF_CONTEXT_LINES: usize = 3;
 const MAX_LCS_CELLS: usize = 2_000_000;
 const MAX_FAILED_TRACE_ITEMS: usize = 10;
+
+/// Checks whether cleaned HTML exceeds the 128 KB live single-document rewrite limit.
+pub fn validate_remediate_html_size(clean_original_html: &str) -> Result<(), String> {
+    if clean_original_html.len() > MAX_REMEDIATE_HTML_BYTES {
+        let size_kb = clean_original_html.len() as f64 / 1024.0;
+        return Err(format!(
+            "Page HTML ({size_kb:.1} KB) exceeds the 128 KB live single-document rewrite limit. Inspect DOM barriers & Rubric Scores directly, or paste a focused HTML section (< 128 KB) in URL / HTML."
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RemediateRequest {
@@ -1607,6 +1620,12 @@ pub async fn run_remediation(
     req: &RemediateRequest,
 ) -> Result<RemediateResponse, GeminiError> {
     let clean_original_html = strip_probe_artifacts(&req.original_html);
+    if let Err(message) = validate_remediate_html_size(&clean_original_html) {
+        return Err(GeminiError::HttpStatus {
+            status: 413,
+            message,
+        });
+    }
     let selection = select_remediation_model(
         reasoning_model,
         escalation_model,
@@ -2042,5 +2061,19 @@ mod tests {
             stats.hunks
         );
         assert!(diff.contains("--- a/target.html\n+++ b/target.html\n"));
+    }
+
+    #[test]
+    fn enforces_128_kb_single_document_remediation_size_cap() {
+        assert_eq!(MAX_REMEDIATE_HTML_BYTES, 128 * 1024);
+
+        let exact_limit = "a".repeat(MAX_REMEDIATE_HTML_BYTES);
+        assert!(validate_remediate_html_size(&exact_limit).is_ok());
+
+        let over_limit = "a".repeat(MAX_REMEDIATE_HTML_BYTES + 1024);
+        let err = validate_remediate_html_size(&over_limit).expect_err("should reject > 128 KB");
+        assert!(err.contains("129.0 KB"));
+        assert!(err.contains("128 KB live single-document rewrite limit"));
+        assert!(err.contains("URL / HTML"));
     }
 }

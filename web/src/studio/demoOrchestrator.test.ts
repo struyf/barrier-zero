@@ -1733,4 +1733,110 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('clears stale "Loaded ..." status banner on runFullClosedLoopDemo, runPersona, and runRemediation and surfaces 128 KB 413 notices cleanly', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: { lastSnapshot: ProbeSnapshot | null };
+        }
+      ).beforeBridge;
+      const showBanner = (
+        app as unknown as {
+          showBanner: (kind: 'info' | 'success' | 'error', msg: string) => void;
+        }
+      ).showBanner.bind(app);
+
+      // 1. runFullClosedLoopDemo clears stale "Loaded ..." banner immediately
+      showBanner(
+        'success',
+        'Loaded "Hacker News" (34.2 KB) with SSRF & script sanitization active.'
+      );
+      expect(root.querySelector('#target-status-banner')?.textContent).toContain(
+        'SSRF & script sanitization active'
+      );
+      beforeBridge.lastSnapshot = null;
+      await app.runFullClosedLoopDemo();
+      expect(root.querySelector('#target-status-banner')).toBeNull();
+
+      // 2. runPersona clears stale "Loaded ..." banner immediately
+      showBanner(
+        'success',
+        'Loaded "Hacker News" (34.2 KB) with SSRF & script sanitization active.'
+      );
+      expect(root.querySelector('#target-status-banner')).not.toBeNull();
+      beforeBridge.lastSnapshot = BEFORE_SNAP;
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          interaction_id: 'v1_p1',
+          model: 'gemini-helium',
+          latency_ms: 40,
+          action: 'BLOCKED',
+          target_node_id: null,
+          persona_thought: 'Blocked.',
+          spoken_screen_reader: 'Blocked.',
+          barrier_summary: 'Trapped.',
+          usage: {
+            total_tokens: 50,
+            total_input_tokens: 30,
+            total_cached_tokens: 0,
+            total_output_tokens: 20,
+            total_thought_tokens: 0,
+          },
+        }),
+      }) as unknown as typeof fetch;
+      await app.runPersona('before');
+      expect(root.querySelector('#target-status-banner')).toBeNull();
+
+      // 3. runRemediation clears stale banner AND surfaces HTTP 413 128 KB cap in resilience banner
+      showBanner(
+        'success',
+        'Loaded "Large Site" (165.0 KB) with SSRF & script sanitization active.'
+      );
+      expect(root.querySelector('#target-status-banner')).not.toBeNull();
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 413,
+        headers: new Headers(),
+        json: async () => ({
+          code: 'payload_too_large',
+          error:
+            'Page HTML (165.0 KB) exceeds the 128 KB live single-document rewrite limit. Inspect DOM barriers & Rubric Scores directly, or paste a focused HTML section (< 128 KB) in URL / HTML.',
+        }),
+      }) as unknown as typeof fetch;
+
+      const remResult = await app.runRemediation();
+      expect(remResult).toBeNull();
+      expect(root.querySelector('#target-status-banner')).toBeNull();
+
+      const resilienceBanner = root.querySelector('#studio-resilience-banner');
+      expect(resilienceBanner).not.toBeNull();
+      expect(resilienceBanner?.textContent).toContain('128 KB live single-document rewrite limit');
+      expect(resilienceBanner?.textContent).not.toContain('max 256 KB');
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.fetch = prevFetch;
+      dom.window.close();
+    }
+  });
 });

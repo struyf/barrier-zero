@@ -73,7 +73,7 @@ function renderGlobalNotice(notice: StudioErrorNotice | null): string {
         <span class="metric-pill ${toneClass === 'warn' ? 'warn' : 'critical'}">${escapeHtml(notice.kind.toUpperCase())}</span>
         <strong>${escapeHtml(notice.title)}</strong>
         <span class="stage-status-sep" aria-hidden="true">·</span>
-        <span class="stage-status-detail">${escapeHtml(notice.message)} ${escapeHtml(notice.suggestion)}</span>
+        <span class="stage-status-detail">${escapeHtml(notice.message)}${notice.suggestion ? ` ${escapeHtml(notice.suggestion)}` : ''}</span>
       </div>
       <div class="stage-status-actions">
         ${

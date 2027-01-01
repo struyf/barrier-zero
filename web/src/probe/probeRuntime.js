@@ -10,6 +10,7 @@
     let idCounter = 0;
     let highlightedNodeId = null;
     let lastEscapeFailedModal = null;
+    let interceptedNavigation = null;
     let originalTextMap = new WeakMap();
     let expandedTextNodes = [];
     let overlayRoot = null;
@@ -1665,6 +1666,7 @@
           ok = false;
           effect = action + ' ignored because no element currently has keyboard focus.';
         } else {
+          interceptedNavigation = null;
           const notPrevented = dispatchKey(target, key, code, false);
           const tag = target.tagName.toLowerCase();
           const role = computeRole(target);
@@ -1678,20 +1680,49 @@
               (action === 'SPACE' && (role === 'checkbox' || role === 'radio'));
             if (shouldActivate && typeof target.click === 'function') {
               target.click();
+            } else if (action === 'ENTER' && tag === 'input' && target.form) {
+              const EvtCtor = win.Event || globalScope.Event;
+              if (typeof EvtCtor === 'function') {
+                target.form.dispatchEvent(
+                  new EvtCtor('submit', { bubbles: true, cancelable: true })
+                );
+              }
             }
           }
           const tId = ensureBzId(target);
           const tName = computeAccessibleName(target) || '(unlabeled)';
-          effect =
-            'Dispatched ' +
-            action +
-            ' on ' +
-            tId +
-            ' (' +
-            role +
-            ' "' +
-            tName.slice(0, 42) +
-            '").';
+          if (interceptedNavigation && interceptedNavigation.kind === 'link') {
+            effect =
+              'Activated ' +
+              tId +
+              ' (link) — external navigation intercepted to keep sandbox stage intact.';
+          } else if (interceptedNavigation && interceptedNavigation.kind === 'form') {
+            effect =
+              'Activated ' +
+              tId +
+              ' (form) — external navigation intercepted to keep sandbox stage intact.';
+          } else if (interceptedNavigation && interceptedNavigation.kind === 'fragment') {
+            effect =
+              'Activated ' +
+              tId +
+              ' (link "' +
+              tName.slice(0, 42) +
+              '") — scrolled to in-page #' +
+              (interceptedNavigation.targetId || '') +
+              ' without navigating away.';
+          } else {
+            effect =
+              'Dispatched ' +
+              action +
+              ' on ' +
+              tId +
+              ' (' +
+              role +
+              ' "' +
+              tName.slice(0, 42) +
+              '").';
+          }
+          interceptedNavigation = null;
           const tr = getElementRect(target);
           if (tr.width > 0 && tr.height > 0) {
             ripplePoint = { x: tr.x + tr.width / 2, y: tr.y + tr.height / 2 };
@@ -1749,20 +1780,43 @@
               occTag +
               ' occludes it.';
           } else {
+            interceptedNavigation = null;
             if (isFocusable(target) && typeof target.focus === 'function') {
               target.focus({ preventScroll: false });
             }
             if (typeof target.click === 'function') {
               target.click();
             }
-            effect =
-              'Clicked ' +
-              targetNodeId +
-              ' (' +
-              computeRole(target) +
-              ' "' +
-              tName.slice(0, 42) +
-              '").';
+            if (interceptedNavigation && interceptedNavigation.kind === 'link') {
+              effect =
+                'Activated ' +
+                targetNodeId +
+                ' (link) — external navigation intercepted to keep sandbox stage intact.';
+            } else if (interceptedNavigation && interceptedNavigation.kind === 'form') {
+              effect =
+                'Activated ' +
+                targetNodeId +
+                ' (form) — external navigation intercepted to keep sandbox stage intact.';
+            } else if (interceptedNavigation && interceptedNavigation.kind === 'fragment') {
+              effect =
+                'Activated ' +
+                targetNodeId +
+                ' (link "' +
+                tName.slice(0, 42) +
+                '") — scrolled to in-page #' +
+                (interceptedNavigation.targetId || '') +
+                ' without navigating away.';
+            } else {
+              effect =
+                'Clicked ' +
+                targetNodeId +
+                ' (' +
+                computeRole(target) +
+                ' "' +
+                tName.slice(0, 42) +
+                '").';
+            }
+            interceptedNavigation = null;
             if (rect.width > 0 && rect.height > 0) {
               ripplePoint = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
             }
@@ -1886,6 +1940,107 @@
       }
     }
 
+    function handleDocumentClick(event) {
+      if (!event || event.defaultPrevented) return;
+      const rawTarget = event.target;
+      const el =
+        rawTarget && rawTarget.nodeType === 1
+          ? rawTarget
+          : rawTarget && rawTarget.parentElement;
+      if (!el || isOverlayElement(el)) return;
+      const anchor = el.closest ? el.closest('a[href], area[href]') : null;
+      if (!anchor) return;
+
+      event.preventDefault();
+
+      const rawHref = (anchor.getAttribute('href') || '').trim();
+      if (rawHref.charAt(0) === '#') {
+        const frag = rawHref.slice(1);
+        let fragmentTarget = null;
+        if (frag) {
+          let decoded = frag;
+          try {
+            decoded = decodeURIComponent(frag);
+          } catch (_e) {
+            decoded = frag;
+          }
+          fragmentTarget = doc.getElementById(decoded);
+          if (!fragmentTarget) {
+            try {
+              fragmentTarget = doc.querySelector(
+                'a[name="' + decoded.replace(/"/g, '\\"') + '"]'
+              );
+            } catch (_e) {
+              fragmentTarget = null;
+            }
+          }
+        }
+        if (fragmentTarget) {
+          if (typeof fragmentTarget.scrollIntoView === 'function') {
+            try {
+              fragmentTarget.scrollIntoView({
+                behavior: 'smooth',
+                block: 'start',
+                inline: 'nearest',
+              });
+            } catch (_e) {
+              try {
+                fragmentTarget.scrollIntoView();
+              } catch (_e2) {
+                // jsdom safe
+              }
+            }
+          }
+          if (typeof fragmentTarget.focus === 'function') {
+            if (!isNativelyFocusable(fragmentTarget) && !fragmentTarget.hasAttribute('tabindex')) {
+              fragmentTarget.setAttribute('tabindex', '-1');
+            }
+            try {
+              fragmentTarget.focus({ preventScroll: true });
+            } catch (_e) {
+              try {
+                fragmentTarget.focus();
+              } catch (_e2) {
+                // jsdom safe
+              }
+            }
+          }
+          interceptedNavigation = {
+            kind: 'fragment',
+            href: rawHref,
+            targetId: fragmentTarget.id || null,
+          };
+          return;
+        }
+      }
+
+      interceptedNavigation = {
+        kind: 'link',
+        href: rawHref,
+        targetId: null,
+      };
+    }
+
+    function handleDocumentSubmit(event) {
+      if (!event || event.defaultPrevented) return;
+      event.preventDefault();
+      const formEl = event.target;
+      const actionAttr =
+        formEl && typeof formEl.getAttribute === 'function'
+          ? (formEl.getAttribute('action') || '').trim()
+          : '';
+      interceptedNavigation = {
+        kind: 'form',
+        href: actionAttr,
+        targetId: null,
+      };
+    }
+
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('click', handleDocumentClick, false);
+      doc.addEventListener('submit', handleDocumentSubmit, false);
+    }
+
     if (opts.listenMessages !== false && typeof win.addEventListener === 'function') {
       win.addEventListener('message', handleMessage);
       win.addEventListener('resize', handleResize);
@@ -1937,6 +2092,8 @@
         if (typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('focusin', handleFocusChange);
           doc.removeEventListener('focusout', handleFocusChange);
+          doc.removeEventListener('click', handleDocumentClick, false);
+          doc.removeEventListener('submit', handleDocumentSubmit, false);
         }
       },
     };

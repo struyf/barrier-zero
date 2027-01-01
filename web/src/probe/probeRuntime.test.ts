@@ -988,4 +988,128 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
 
     probe.destroy();
   });
+
+  it('intercepts external links, #section links with <base href>, and form submissions while preserving onclick handlers and cleaning up on destroy()', () => {
+    const html = `<!doctype html><html>
+      <head>
+        <base href="https://news.ycombinator.com/" />
+      </head>
+      <body style="background:#ffffff;color:#0f172a;">
+        <nav>
+          <a id="ext-link" href="https://example.org" onclick="window.__extClicked = (window.__extClicked || 0) + 1">External Story</a>
+          <a id="rel-link" href="/newest">Relative Link</a>
+          <a id="hash-link" href="#section" onclick="window.__hashClicked = true">Jump to Section</a>
+          <button id="normal-btn" type="button" onclick="window.__btnClicked = true">Regular Button</button>
+        </nav>
+        <form id="raw-form" action="/submit" method="post">
+          <input id="q-input" type="text" name="q" value="accessibility" />
+          <button id="raw-submit" type="submit">Submit Raw Form</button>
+        </form>
+        <form id="handled-form" action="/custom" onsubmit="event.preventDefault(); window.__customSubmit = true;">
+          <button id="handled-submit" type="submit">Submit Handled Form</button>
+        </form>
+        <section id="section">
+          <h2>Target Section</h2>
+        </section>
+      </body>
+    </html>`;
+
+    const dom = new JSDOM(html, {
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+    });
+    const win = dom.window as unknown as Window & {
+      __extClicked?: number;
+      __hashClicked?: boolean;
+      __btnClicked?: boolean;
+      __customSubmit?: boolean;
+    };
+    const doc = dom.window.document;
+
+    const sectionEl = doc.getElementById('section')!;
+    let scrolledToSection = false;
+    sectionEl.scrollIntoView = () => {
+      scrolledToSection = true;
+    };
+
+    const probe = createProbeInWindow(win, doc, { viewportMode: 'desktop' });
+    probe.runProbe();
+
+    // 1. Direct click event on external <a href="https://example.org"> calls preventDefault() & preserves onclick
+    const extLink = doc.getElementById('ext-link') as HTMLAnchorElement;
+    const extClickEvt = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
+    extLink.dispatchEvent(extClickEvt);
+    expect(extClickEvt.defaultPrevented).toBe(true);
+    expect(win.__extClicked).toBe(1);
+
+    // 2. executeAction CLICK_ID and ENTER on external/relative links report intercepted navigation cleanly
+    const extId = extLink.getAttribute('data-bz-id')!;
+    const clickExtRes = probe.executeAction('CLICK_ID', extId);
+    expect(clickExtRes.ok).toBe(true);
+    expect(clickExtRes.effect).toContain(extId);
+    expect(clickExtRes.effect.toLowerCase()).toContain('external navigation intercepted');
+    expect(win.__extClicked).toBe(2);
+
+    const relLink = doc.getElementById('rel-link') as HTMLAnchorElement;
+    relLink.focus();
+    const enterRelRes = probe.executeAction('ENTER');
+    expect(enterRelRes.ok).toBe(true);
+    expect(enterRelRes.effect.toLowerCase()).toContain('external navigation intercepted');
+
+    // 3. Clicking #section link with <base href> calls preventDefault(), preserves onclick, scrolls & focuses #section
+    const hashLink = doc.getElementById('hash-link') as HTMLAnchorElement;
+    const hashClickEvt = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
+    hashLink.dispatchEvent(hashClickEvt);
+    expect(hashClickEvt.defaultPrevented).toBe(true);
+    expect(win.__hashClicked).toBe(true);
+    expect(scrolledToSection).toBe(true);
+    expect(doc.activeElement).toBe(sectionEl);
+
+    // 4. Submitting <form action="/submit"> calls preventDefault() without navigating away
+    const rawForm = doc.getElementById('raw-form') as HTMLFormElement;
+    const submitEvt = new dom.window.Event('submit', { bubbles: true, cancelable: true });
+    rawForm.dispatchEvent(submitEvt);
+    expect(submitEvt.defaultPrevented).toBe(true);
+
+    const rawSubmitBtn = doc.getElementById('raw-submit') as HTMLButtonElement;
+    const rawSubmitId = rawSubmitBtn.getAttribute('data-bz-id')!;
+    const clickSubmitRes = probe.executeAction('CLICK_ID', rawSubmitId);
+    expect(clickSubmitRes.ok).toBe(true);
+    expect(clickSubmitRes.effect.toLowerCase()).toContain('external navigation intercepted');
+
+    // 5. Normal buttons and page-handled forms preserve their JS handlers unaffected
+    const normalBtn = doc.getElementById('normal-btn') as HTMLButtonElement;
+    const btnEvt = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
+    normalBtn.dispatchEvent(btnEvt);
+    expect(btnEvt.defaultPrevented).toBe(false);
+    expect(win.__btnClicked).toBe(true);
+
+    const handledSubmitBtn = doc.getElementById('handled-submit') as HTMLButtonElement;
+    const handledSubmitId = handledSubmitBtn.getAttribute('data-bz-id')!;
+    const handledRes = probe.executeAction('CLICK_ID', handledSubmitId);
+    expect(handledRes.ok).toBe(true);
+    expect(win.__customSubmit).toBe(true);
+    expect(handledRes.effect.toLowerCase()).not.toContain('external navigation intercepted');
+
+    // 6. destroy() cleanly removes click and submit listeners
+    probe.destroy();
+    let clickUnpreventedAfterDestroy = false;
+    let submitUnpreventedAfterDestroy = false;
+    win.addEventListener('click', (e) => {
+      clickUnpreventedAfterDestroy = !e.defaultPrevented;
+      e.preventDefault(); // avoid noisy jsdom "Not implemented: navigation" stderr after test assertion
+    });
+    win.addEventListener('submit', (e) => {
+      submitUnpreventedAfterDestroy = !e.defaultPrevented;
+      e.preventDefault();
+    });
+
+    const afterDestroyClick = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true });
+    extLink.dispatchEvent(afterDestroyClick);
+    expect(clickUnpreventedAfterDestroy).toBe(true);
+
+    const afterDestroySubmit = new dom.window.Event('submit', { bubbles: true, cancelable: true });
+    rawForm.dispatchEvent(afterDestroySubmit);
+    expect(submitUnpreventedAfterDestroy).toBe(true);
+  });
 });

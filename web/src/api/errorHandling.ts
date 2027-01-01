@@ -125,7 +125,11 @@ export function classifyStudioError(
       suggestion:
         code === 'ssrf_blocked'
           ? 'Only public HTTP/HTTPS URLs on standard ports 80/443 are permitted. Use one of the built-in showcase apps or Custom HTML/CSS.'
-          : 'Check your input size (max 256 KB HTML / 600 char TTS transcript) and try again.',
+          : status === 413 || code === 'payload_too_large'
+            ? lower.includes('128 kb')
+              ? ''
+              : 'Live single-document remediation supports HTML up to 128 KB. Inspect DOM barriers & Rubric Scores directly, or paste a focused HTML section (< 128 KB) in URL / HTML.'
+            : 'Check your input size (max 256 KB HTML / 600 char TTS transcript) and try again.',
       code,
       status,
       retryable: false,
