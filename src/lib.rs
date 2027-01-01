@@ -21,8 +21,9 @@ mod tests {
     };
     use axum::{
         body::Body,
-        http::{Request, StatusCode},
+        http::{header, Request, StatusCode},
     };
+    use http_body_util::BodyExt;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -103,5 +104,41 @@ mod tests {
             .unwrap();
         assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_security_headers(oversized_resp.headers());
+    }
+
+    #[tokio::test]
+    async fn favicon_route_serves_branded_svg_and_never_returns_404() {
+        let router = build_router(integration_test_state());
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/favicon.ico")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_ne!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml")
+        );
+        assert!(resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .contains("max-age="));
+        assert_security_headers(resp.headers());
+
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(bytes.to_vec()).expect("utf-8 svg");
+        assert!(body.contains("<svg"));
+        assert!(body.contains("B0"));
     }
 }

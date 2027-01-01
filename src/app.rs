@@ -34,6 +34,8 @@ use tower_http::{
 pub const MAX_API_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_ROUTER_BODY_BYTES: usize = 1024 * 1024;
 
+pub const BRANDED_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="7" fill="#09090b" stroke="#3f3f46" stroke-width="1.5"/><text x="16" y="21.5" text-anchor="middle" fill="#fafafa" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15.5" font-weight="800" letter-spacing="-0.8">B0</text></svg>"##;
+
 pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
@@ -185,6 +187,21 @@ pub fn extract_client_ip(
         return addr.ip();
     }
     IpAddr::V4(Ipv4Addr::LOCALHOST)
+}
+
+async fn favicon_handler() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("image/svg+xml")),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            ),
+        ],
+        BRANDED_FAVICON_SVG,
+    )
+        .into_response()
 }
 
 async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -427,6 +444,7 @@ fn build_base_api_router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES));
 
     Router::new()
+        .route("/favicon.ico", get(favicon_handler))
         .route("/api/health", get(health_handler))
         .route("/api/targets", get(targets_handler))
         .merge(mutation_routes)

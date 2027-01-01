@@ -565,6 +565,7 @@ export class StudioApp {
       if (this.empathyLensActive) {
         this.setEmpathyLens(false);
       }
+      this.empathyLensAutoActivated = false;
       if (wasPlaceholder || this.remediationState.phase === 'mounting') {
         this.triggerAfterRevealFlash();
       }
@@ -638,6 +639,9 @@ export class StudioApp {
 
   cancelActiveRuns(): void {
     this.runToken += 1;
+    if (this.empathyLensAutoActivated && this.empathyLensActive) {
+      this.setEmpathyLens(false);
+    }
     this.empathyLensAutoActivated = false;
     this.abortTtsPrewarm();
     if (this.quickDemoAbortController) {
@@ -650,11 +654,27 @@ export class StudioApp {
     }
     this.stopPersonaRun();
     this.stopAllTts();
+    if (
+      this.remediationState.phase === 'synthesizing' ||
+      this.remediationState.phase === 'mounting' ||
+      this.remediationState.phase === 'verifying_triage' ||
+      this.remediationState.phase === 'verifying_persona'
+    ) {
+      this.remediationState = {
+        ...this.remediationState,
+        phase: 'cancelled',
+        error: null,
+      };
+      this.renderRemediationPanel();
+    }
     if (this.quickDemoState.phase === 'running') {
       this.quickDemoState = {
         ...this.quickDemoState,
         phase: 'cancelled',
         activeStageId: null,
+        stages: this.quickDemoState.stages.map((s) =>
+          s.status === 'active' ? { ...s, status: 'skipped', detail: 'Cancelled' } : s
+        ),
       };
       this.renderQuickDemoPanel();
     }
@@ -741,10 +761,22 @@ export class StudioApp {
               }
             } else if (next.activeStageId === 'patch') {
               if (this.empathyLensAutoActivated && this.empathyLensActive) {
-                this.empathyLensAutoActivated = false;
                 this.setEmpathyLens(false);
               }
+              this.empathyLensAutoActivated = false;
               this.setDrawerTab('diff');
+            }
+          }
+          if (next.phase === 'cancelled' || next.phase === 'error') {
+            if (this.empathyLensAutoActivated && this.empathyLensActive) {
+              this.setEmpathyLens(false);
+            }
+            this.empathyLensAutoActivated = false;
+            if (next.phase === 'cancelled' && next.activeStageId !== null) {
+              this.quickDemoState = {
+                ...next,
+                activeStageId: null,
+              };
             }
           }
           if (next.phase === 'completed' && prevPhase !== 'completed') {
@@ -775,25 +807,28 @@ export class StudioApp {
             this.empathyLensAutoActivated = true;
             this.setEmpathyLens(true);
           }
-          const session = await this.runPersona('before', {
-            resetBeforeRun: true,
-            stepDelayMs: 120,
-            externalSignal: sig,
-          });
-          if (this.empathyLensAutoActivated && this.empathyLensActive) {
+          try {
+            const session = await this.runPersona('before', {
+              resetBeforeRun: true,
+              stepDelayMs: 120,
+              externalSignal: sig,
+            });
+            if (session.status === 'error') {
+              throw new Error(session.error ?? 'Autonomous persona step failed.');
+            }
+            return session;
+          } finally {
+            if (this.empathyLensAutoActivated && this.empathyLensActive) {
+              this.setEmpathyLens(false);
+            }
             this.empathyLensAutoActivated = false;
-            this.setEmpathyLens(false);
           }
-          if (session.status === 'error') {
-            throw new Error(session.error ?? 'Autonomous persona step failed.');
-          }
-          return session;
         },
         runPatchAndMount: async (sig) => {
           if (this.empathyLensAutoActivated && this.empathyLensActive) {
-            this.empathyLensAutoActivated = false;
             this.setEmpathyLens(false);
           }
+          this.empathyLensAutoActivated = false;
           const beforeSnap = this.getSnapshot('before');
           if (!beforeSnap) {
             throw new Error('Before stage probe snapshot unavailable for remediation.');
@@ -902,19 +937,13 @@ export class StudioApp {
   }
 
   cancelRemediation(): void {
-    this.cancelActiveRuns();
-    if (
+    const wasActive =
       this.remediationState.phase === 'synthesizing' ||
       this.remediationState.phase === 'mounting' ||
       this.remediationState.phase === 'verifying_triage' ||
-      this.remediationState.phase === 'verifying_persona'
-    ) {
-      this.remediationState = {
-        ...this.remediationState,
-        phase: 'cancelled',
-        error: null,
-      };
-      this.renderRemediationPanel();
+      this.remediationState.phase === 'verifying_persona';
+    this.cancelActiveRuns();
+    if (wasActive) {
       this.announce('Cancelled active remediation and verification sequence.');
     }
   }
@@ -1169,9 +1198,26 @@ export class StudioApp {
   }
 
   stopPersonaRun(): void {
+    if (this.empathyLensAutoActivated && this.empathyLensActive) {
+      this.setEmpathyLens(false);
+    }
+    this.empathyLensAutoActivated = false;
     if (this.personaAbortController) {
       this.personaAbortController.abort();
       this.personaAbortController = null;
+    }
+    let changed = false;
+    for (const slot of ['before', 'after'] as const) {
+      if (this.personaState[slot].status === 'running') {
+        this.personaState[slot] = {
+          ...this.personaState[slot],
+          status: 'stopped',
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.renderPersonaPanel();
     }
   }
 

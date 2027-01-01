@@ -126,7 +126,8 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
     return '';
   }
 
-  const activeStage = demo.stages.find((s) => s.id === demo.activeStageId) ?? null;
+  const effectiveActiveStageId = demo.phase === 'cancelled' ? null : demo.activeStageId;
+  const activeStage = demo.stages.find((s) => s.id === effectiveActiveStageId) ?? null;
   const completedCount = demo.stages.filter(
     (s) => s.status === 'done' || s.status === 'warning'
   ).length;
@@ -134,22 +135,26 @@ export function renderQuickDemoPanelMarkup(opts: QuickDemoPanelRenderOptions): s
   const progressBarHtml = showProgressBar
     ? (() => {
         const stagesHtml = demo.stages
-          .map(
-            (s) => `
+          .map((s) => {
+            const effectiveStatus: QuickDemoStageState['status'] =
+              demo.phase === 'cancelled' && s.status === 'active' ? 'skipped' : s.status;
+            const effectiveDetail =
+              demo.phase === 'cancelled' && s.status === 'active' ? 'Cancelled' : s.detail;
+            return `
               <li
-                class="stage-step-pill is-${s.status}"
+                class="stage-step-pill is-${effectiveStatus}"
                 data-demo-stage="${s.id}"
-                title="${escapeHtml(s.label)}${s.detail ? ` — ${escapeHtml(s.detail)}` : ''}"
+                title="${escapeHtml(s.label)}${effectiveDetail ? ` — ${escapeHtml(effectiveDetail)}` : ''}"
               >
-                <span class="stage-step-icon mono" aria-hidden="true">${stageIcon(s.status)}</span>
+                <span class="stage-step-icon mono" aria-hidden="true">${stageIcon(effectiveStatus)}</span>
                 <span class="stage-step-name">${escapeHtml(s.shortLabel)}</span>
                 ${
                   s.elapsedMs !== null
                     ? `<span class="stage-step-time mono">${escapeHtml(formatDuration(s.elapsedMs))}</span>`
                     : ''
                 }
-              </li>`
-          )
+              </li>`;
+          })
           .join('');
 
         const verifyStage = demo.stages.find((s) => s.id === 'verify') ?? null;

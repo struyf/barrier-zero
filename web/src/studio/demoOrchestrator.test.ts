@@ -1839,4 +1839,133 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('resets auto-activated Empathy Lens and clears active stage chip on mid-run Stop, while preserving manually toggled Empathy Lens', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            runProbe: () => Promise<ProbeSnapshot>;
+            setEmpathyLens: (mode: string) => void;
+          };
+        }
+      ).beforeBridge;
+      beforeBridge.lastSnapshot = BEFORE_SNAP;
+      vi.spyOn(beforeBridge, 'runProbe').mockResolvedValue(BEFORE_SNAP);
+      const lensSpy = vi.spyOn(beforeBridge, 'setEmpathyLens');
+
+      let notifyPersonaStarted!: () => void;
+      const createPersonaGate = () =>
+        new Promise<void>((resolve) => {
+          notifyPersonaStarted = resolve;
+        });
+
+      const installMidRunFetchMock = () => {
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith('/api/triage')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => BEFORE_TRIAGE,
+            } as unknown as Response;
+          }
+          if (url.endsWith('/api/persona/step')) {
+            notifyPersonaStarted();
+            return await new Promise<Response>((_resolve, reject) => {
+              const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+              if (init?.signal?.aborted) {
+                onAbort();
+                return;
+              }
+              init?.signal?.addEventListener('abort', onAbort, { once: true });
+            });
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        }) as unknown as typeof fetch;
+      };
+
+      // Case 1: Auto-activated Empathy Lens (Maya Blind Curtain) MUST dismiss on mid-run Stop,
+      // and the active "● Simulate" stage chip MUST clear cleanly.
+      expect(app.isEmpathyLensActive()).toBe(false);
+      let personaStarted = createPersonaGate();
+      installMidRunFetchMock();
+
+      const run1Promise = app.runFullClosedLoopDemo();
+      await personaStarted;
+
+      // Mid-simulation: Empathy Lens was auto-activated and Simulate chip is active
+      expect(app.isEmpathyLensActive()).toBe(true);
+      expect(root.querySelector('#empathy-lens-btn')?.textContent?.trim()).toBe(
+        'Empathy Lens: Active'
+      );
+      expect(app.getQuickDemoState().activeStageId).toBe('persona_before');
+      expect(
+        root
+          .querySelector<HTMLElement>('[data-demo-stage="persona_before"]')
+          ?.classList.contains('is-active')
+      ).toBe(true);
+
+      // Click Stop mid-simulation
+      root.querySelector<HTMLButtonElement>('#stop-full-demo-btn')!.click();
+      await run1Promise;
+
+      expect(app.isEmpathyLensActive()).toBe(false);
+      expect(lensSpy).toHaveBeenLastCalledWith('off');
+      expect(root.querySelector('#empathy-lens-btn')?.textContent?.trim()).toBe('Empathy Lens: Off');
+      expect(root.querySelector('#empathy-lens-btn')?.getAttribute('aria-pressed')).toBe('false');
+      expect(app.getQuickDemoState().phase).toBe('cancelled');
+      expect(app.getQuickDemoState().activeStageId).toBeNull();
+      expect(root.querySelectorAll('.stage-step-pill.is-active')).toHaveLength(0);
+      const simChipAfterStop = root.querySelector<HTMLElement>(
+        '[data-demo-stage="persona_before"]'
+      )!;
+      expect(simChipAfterStop.classList.contains('is-skipped')).toBe(true);
+      expect(simChipAfterStop.textContent).not.toContain('●');
+      expect(root.querySelector<HTMLElement>('#thought-pill-before')?.hidden).toBe(true);
+
+      // Case 2: Manually enabled Empathy Lens MUST remain active when clicking Stop mid-run
+      root.querySelector<HTMLButtonElement>('#empathy-lens-btn')!.click();
+      expect(app.isEmpathyLensActive()).toBe(true);
+
+      personaStarted = createPersonaGate();
+      installMidRunFetchMock();
+      const run2Promise = app.runFullClosedLoopDemo();
+      await personaStarted;
+
+      root.querySelector<HTMLButtonElement>('#stop-full-demo-btn')!.click();
+      await run2Promise;
+
+      expect(app.isEmpathyLensActive()).toBe(true);
+      expect(root.querySelector('#empathy-lens-btn')?.textContent?.trim()).toBe(
+        'Empathy Lens: Active'
+      );
+      expect(app.getQuickDemoState().phase).toBe('cancelled');
+      expect(app.getQuickDemoState().activeStageId).toBeNull();
+      expect(root.querySelectorAll('.stage-step-pill.is-active')).toHaveLength(0);
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.fetch = prevFetch;
+      dom.window.close();
+    }
+  });
 });
