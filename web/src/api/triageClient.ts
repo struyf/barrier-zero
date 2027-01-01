@@ -81,9 +81,11 @@ export function shouldRecommendNeonEscalation(answers: TriageAnswers): boolean {
   return severeCount >= 2;
 }
 
+const defaultBoundFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function runRubricTriage(
   req: TriageRequest,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultBoundFetch,
   signal?: AbortSignal
 ): Promise<TriageResponse> {
   const resp = await fetchImpl('/api/triage', {

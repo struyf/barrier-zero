@@ -38,8 +38,10 @@ export function validateCustomHtmlInput(html: string): { ok: true; bytes: number
   return { ok: true, bytes };
 }
 
+const defaultBoundFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function fetchShowcaseTargets(
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = defaultBoundFetch
 ): Promise<TargetAppSummary[]> {
   const resp = await fetchImpl('/api/targets', {
     headers: { Accept: 'application/json' },
@@ -56,7 +58,7 @@ export async function fetchShowcaseTargets(
 
 export async function fetchExternalTarget(
   rawUrl: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = defaultBoundFetch
 ): Promise<FetchTargetResponse> {
   const trimmed = rawUrl.trim();
   if (!trimmed) {

@@ -837,6 +837,9 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
 
     const styleEl = doc.querySelector('style[data-bz-overlay="styles"]')!;
     expect(styleEl.textContent).toContain('[data-bz-overlay="cognitive-banner"]{position:fixed;bottom:10px;left:10px;');
+    expect(styleEl.textContent).toContain(
+      '[data-bz-overlay="cognitive-box"][data-friction-kind="jargon"] [data-bz-overlay="cognitive-tag"]{bottom:-15px;right:6px;top:auto;left:auto;}'
+    );
 
     const overlayRoot = doc.getElementById('bz-overlay-root')!;
     const focusPillTop = overlayRoot.querySelector<HTMLElement>('[data-bz-overlay="focus-pill"]')!;

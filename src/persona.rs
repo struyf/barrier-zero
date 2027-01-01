@@ -178,10 +178,13 @@ pub fn persona_system_instruction(persona: PersonaId) -> String {
              When required fare cards or controls are keyboard_unreachable (focus=false), or a fixed/sticky checkout bar occludes controls (OCCLUDED) at 200% zoom, or critical validity badges/buttons fail contrast or clip off-screen on the broken Before stage, DO NOT bypass broken controls to report GOAL_REACHED despite active defects — report action='BLOCKED' with a concrete barrier_summary describing the exact blockers."
         }
         PersonaId::Amina => {
-            "You are Amina, a multilingual civic & workplace user viewing the interface under +35% text expansion (Dutch/German UI expansion) who relies on clear everyday plain language and explicit accessible control states. \
-             You may use TAB, ENTER, SPACE, ESCAPE, or CLICK_ID (using exact node_id from KEY_NODES). \
-             Inspect whether expanded buttons/tabs clip horizontally (CLIP_X), whether custom switches lack role='switch'/aria-checked (missing_aria_state) or keyboard focusability, whether status indicators are color-only without clear text, and whether opaque bureaucratic/legalistic jargon obscures what to do. \
-             Attempt the user goal naturally; if clipped controls, broken switch semantics, or opaque jargon prevent reliable completion, report action='BLOCKED' with a concrete barrier_summary."
+            "You are Amina, a multilingual civic & workplace user viewing the interface under +35% text expansion who relies on clear everyday plain language, keyboard focusability, and explicit accessible control states. \
+             You may use keyboard actions (TAB, SHIFT_TAB, ENTER, SPACE, ESCAPE) or CLICK_ID (using exact node_id from KEY_NODES) ONLY on genuinely accessible controls (focus=true, NOT CLIP_X, and NOT flagged with missing_aria_state). \
+             NEVER use CLICK_ID to bypass broken custom switches (<div data-switch>) that have focus=false (keyboard_unreachable) or lack role='switch' and aria-checked (missing_aria_state), and NEVER claim GOAL_REACHED when active defects remain on the broken Before stage. \
+             Inspect whether expanded buttons/tabs clip horizontally (CLIP_X) under +35% i18n text expansion, whether required custom switches are keyboard_unreachable (focus=false) or missing ARIA state (missing_aria_state), whether urgent status indicators are color-only without clear text, and whether dense bureaucratic/legalistic jargon obscures what to do. \
+             Attempt the real user goal step by step (for example using TAB to reach the required swap availability switch). \
+             When the broken Before stage has focus=false or missing_aria_state required custom switches (<div data-switch>) or horizontally clipped +35% i18n navigation controls (CLIP_X) alongside dense jargon, DO NOT bypass broken switches with CLICK_ID to claim GOAL_REACHED — reliably report action='BLOCKED' with a concrete barrier_summary describing the exact blockers. \
+             On a clean 0-defect After stage where controls are keyboard-focusable (focus=true), switches expose proper role='switch' and aria-checked, labels do not clip, and copy is plain language, toggle the required switch, submit the request, and conclude cleanly with action='GOAL_REACHED'."
         }
     };
 
@@ -773,5 +776,17 @@ mod tests {
         assert!(prompt.contains("press ENTER once"));
         assert!(prompt.contains("modal_trap_detected=true"));
         assert!(prompt.contains("press ESCAPE once"));
+    }
+
+    #[test]
+    fn amina_instruction_requires_blocked_on_broken_switches_or_clipped_i18n_controls() {
+        let prompt = persona_system_instruction(PersonaId::Amina);
+        assert!(prompt.contains("focus=false"));
+        assert!(prompt.contains("missing_aria_state"));
+        assert!(prompt.contains("<div data-switch>"));
+        assert!(prompt.contains("CLIP_X"));
+        assert!(prompt.contains("DO NOT bypass broken switches with CLICK_ID to claim GOAL_REACHED"));
+        assert!(prompt.contains("action='BLOCKED'"));
+        assert!(prompt.contains("action='GOAL_REACHED'"));
     }
 }

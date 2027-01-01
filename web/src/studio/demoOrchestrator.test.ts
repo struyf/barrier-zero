@@ -384,6 +384,11 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
 
       const header = root.querySelector('header.studio-topbar');
       expect(header).not.toBeNull();
+      const skipLink = root.querySelector<HTMLAnchorElement>('a.skip-link');
+      expect(skipLink).not.toBeNull();
+      expect(skipLink?.getAttribute('href')).toBe('#studio-main');
+      expect(skipLink?.textContent?.trim()).toBe('Skip to main workspace');
+      expect(root.querySelector('main#studio-main.studio-main')).not.toBeNull();
       const headerText = header?.textContent ?? '';
       expect(headerText).toContain('BarrierZero');
       expect(headerText).toContain('URL / HTML');
@@ -1567,7 +1572,14 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
         return AFTER_SNAP;
       });
 
-      globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      globalThis.fetch = vi.fn(function (
+        this: unknown,
+        input: RequestInfo | URL,
+        init?: RequestInit
+      ) {
+        if (this !== globalThis) {
+          throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+        }
         const url = String(input);
         if (url.endsWith('/api/triage')) {
           triageCalls += 1;

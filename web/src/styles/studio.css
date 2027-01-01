@@ -50,7 +50,51 @@ select {
 }
 
 button:focus-visible,
+a:focus-visible,
 [tabindex]:focus-visible {
+  outline: 2px solid var(--accent-ivory);
+  outline-offset: 2px;
+}
+
+.studio-main:focus {
+  outline: none;
+}
+
+/* Dogfooding Skip Link — visually hidden until :focus-visible */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  border-radius: 7px;
+  background: #fafafa;
+  color: #09090b;
+  border: 2px solid #09090b;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 8px 14px;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  border-width: 2px;
   outline: 2px solid var(--accent-ivory);
   outline-offset: 2px;
 }
@@ -130,7 +174,8 @@ button:focus-visible,
 }
 
 .btn-toolbar {
-  padding: 6px 10px;
+  min-height: 28px;
+  padding: 4px 10px;
   font-size: 0.75rem;
   white-space: nowrap;
 }
@@ -191,8 +236,12 @@ button:focus-visible,
 }
 
 .studio-topbar .seg-btn {
-  padding: 5px 9px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 9px;
   font-size: 0.75rem;
+  line-height: 1.2;
   white-space: nowrap;
 }
 
@@ -3251,11 +3300,14 @@ button:focus-visible,
 
 .clarity-persona-pill {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-inset);
   color: var(--text-secondary);
   border-radius: 999px;
-  padding: 5px 11px;
+  padding: 4px 11px;
   font-size: 0.74rem;
   font-weight: 600;
   line-height: 1.2;
@@ -3766,6 +3818,40 @@ button:focus-visible,
 .a11y-table-wrap {
   width: 100%;
   overflow-x: auto;
+}
+
+@media (max-width: 1160px) {
+  .studio-topbar {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
+  }
+
+  .studio-topbar .seg-btn {
+    padding: 4px 8px;
+  }
+
+  .clarity-strip {
+    gap: 8px 10px;
+    padding: 7px 12px;
+  }
+
+  .clarity-strip-text {
+    font-size: 0.8rem;
+  }
+
+  .clarity-persona-pills {
+    gap: 5px;
+  }
+
+  .clarity-persona-pill {
+    padding: 4px 9px;
+    font-size: 0.71rem;
+  }
 }
 
 @media (max-width: 768px) {

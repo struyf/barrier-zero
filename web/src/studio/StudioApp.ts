@@ -83,6 +83,8 @@ type InspectorTab = 'defects' | 'a11y' | 'log' | 'json';
 type DrawerTab = 'agent' | 'rubrics' | 'diff';
 type BannerKind = 'info' | 'success' | 'error';
 
+const boundFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 const VIEWPORT_MODES: ReadonlyArray<{ mode: ViewportMode; label: string; title: string }> = [
   { mode: 'desktop', label: 'Desktop', title: 'Standard desktop viewport' },
   { mode: 'mobile_360', label: '360px', title: 'Compact 360px mobile viewport' },
@@ -814,7 +816,7 @@ export class StudioApp {
               triage_summary: this.triageState.before.result,
               failed_trace: serializeFailedTrace(this.personaState.before.steps),
             },
-            fetch,
+            boundFetch,
             sig
           );
 
@@ -965,7 +967,7 @@ export class StudioApp {
           triage_summary: this.triageState.before.result,
           failed_trace: serializeFailedTrace(this.personaState.before.steps),
         },
-        fetch,
+        boundFetch,
         controller.signal
       );
 
@@ -1311,7 +1313,7 @@ export class StudioApp {
           user_goal: this.activeTarget.user_goal,
           probe: snap,
         },
-        fetch,
+        boundFetch,
         signal
       );
 
@@ -1735,6 +1737,7 @@ export class StudioApp {
 
     this.root.innerHTML = `
       <div class="studio-shell">
+        <a class="skip-link" href="#studio-main">Skip to main workspace</a>
         <header class="studio-topbar">
           <div class="topbar-left">
             <div class="brand-cluster" id="health-pill" title="Checking backend status…">
@@ -1793,7 +1796,7 @@ export class StudioApp {
           </div>
         </section>
 
-        <main class="studio-main">
+        <main id="studio-main" class="studio-main" tabindex="-1">
           <section id="quick-demo-slot" class="stage-status-slot" aria-label="Simulation status"></section>
           <section id="live-caption-slot" class="live-caption-slot" aria-live="polite" aria-atomic="true"></section>
 
@@ -3496,7 +3499,7 @@ export class StudioApp {
           transcript: capped,
           voice,
         },
-        fetch,
+        boundFetch,
         prewarmController.signal
       )
         .then((result) => {
@@ -3743,7 +3746,7 @@ export class StudioApp {
             transcript: cappedTranscript,
             voice: this.selectedTtsVoice,
           },
-          fetch,
+          boundFetch,
           controller.signal
         );
       }
@@ -3951,7 +3954,7 @@ export class StudioApp {
           transcript: text,
           voice: this.selectedTtsVoice,
         },
-        fetch,
+        boundFetch,
         controller.signal
       );
 

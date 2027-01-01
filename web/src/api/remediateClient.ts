@@ -242,9 +242,11 @@ export function buildDownloadFilename(targetId: string, ext: 'patch' | 'html'): 
     : `barrierzero-${safeId}-remediated.html`;
 }
 
+const defaultBoundFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function requestRemediation(
   req: RemediateRequest,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultBoundFetch,
   signal?: AbortSignal
 ): Promise<RemediateResponse> {
   const cleanHtml = stripProbeArtifactsFromHtml(req.original_html);

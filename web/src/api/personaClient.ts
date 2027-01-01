@@ -111,9 +111,11 @@ export function createInitialPersonaSession(
   };
 }
 
+const defaultBoundFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function requestPersonaStep(
   req: PersonaStepRequest,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultBoundFetch,
   signal?: AbortSignal
 ): Promise<PersonaStepResponse> {
   const resp = await fetchImpl('/api/persona/step', {
@@ -254,7 +256,8 @@ export async function executeSinglePersonaTurn(
 
   const stepCaller =
     driver.callPersonaStep ??
-    ((req: PersonaStepRequest, signal?: AbortSignal) => requestPersonaStep(req, fetch, signal));
+    ((req: PersonaStepRequest, signal?: AbortSignal) =>
+      requestPersonaStep(req, defaultBoundFetch, signal));
 
   const prevInteractionId = runningState.last_interaction_id;
 

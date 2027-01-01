@@ -290,9 +290,11 @@ function parseCacheStatus(headerValue: string | null): TtsCacheStatus {
   return 'UNKNOWN';
 }
 
+const defaultBoundFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
 export async function requestScreenReaderTts(
   req: TtsRequest,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = defaultBoundFetch,
   signal?: AbortSignal
 ): Promise<TtsSynthesisResult> {
   const cappedTranscript = capTtsTranscript(req.transcript);

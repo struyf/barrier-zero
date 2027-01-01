@@ -465,7 +465,8 @@ pub async fn fetch_and_sanitize_target(raw_url: &str) -> Result<FetchTargetRespo
 
         let raw_html = String::from_utf8_lossy(&body).into_owned();
         let fallback_title = validated.host_str.clone();
-        let (title, sanitized_html) = sanitize_html(&raw_html, &fallback_title);
+        let (title, sanitized_without_base) = sanitize_html(&raw_html, &fallback_title);
+        let sanitized_html = inject_safe_base_href(&sanitized_without_base, &validated.parsed);
         let byte_len = sanitized_html.len();
 
         return Ok(FetchTargetResponse {
@@ -894,6 +895,59 @@ fn is_dangerous_uri(raw: &str) -> bool {
         || normalized.starts_with("data:application/xhtml")
 }
 
+fn escape_html_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Injects a safe, HTML-attribute-escaped `<base href="...">` derived strictly from the
+/// validated final `http(s)` URL right after `SANDBOX_CSP_META` so relative stylesheets
+/// and images on fetched external pages resolve cleanly inside `<iframe srcdoc>`.
+pub fn inject_safe_base_href(sanitized_html: &str, final_url: &Url) -> String {
+    if final_url.scheme() != "http" && final_url.scheme() != "https" {
+        return sanitized_html.to_string();
+    }
+
+    let mut base_url = final_url.clone();
+    base_url.set_fragment(None);
+    let escaped_href = escape_html_attr(base_url.as_str());
+    let base_tag = format!(r#"<base href="{escaped_href}">"#);
+
+    if let Some(csp_pos) = sanitized_html.find(SANDBOX_CSP_META) {
+        let insert_at = csp_pos + SANDBOX_CSP_META.len();
+        let mut out = String::with_capacity(sanitized_html.len() + base_tag.len() + 1);
+        out.push_str(&sanitized_html[..insert_at]);
+        out.push('\n');
+        out.push_str(&base_tag);
+        out.push_str(&sanitized_html[insert_at..]);
+        return out;
+    }
+
+    let lower = sanitized_html.to_ascii_lowercase();
+    if let Some(head_pos) = lower.find("<head") {
+        if let Some(head_end) = find_tag_end(sanitized_html.as_bytes(), head_pos + 5) {
+            let mut out = String::with_capacity(sanitized_html.len() + base_tag.len() + 1);
+            out.push_str(&sanitized_html[..=head_end]);
+            out.push('\n');
+            out.push_str(&base_tag);
+            out.push_str(&sanitized_html[head_end + 1..]);
+            return out;
+        }
+    }
+
+    format!("{base_tag}\n{sanitized_html}")
+}
+
 fn inject_sandbox_csp(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     if let Some(head_pos) = lower.find("<head") {
@@ -928,8 +982,12 @@ fn inject_sandbox_csp(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_blocked_ip, sanitize_html, validate_target_url, FetchTargetError};
+    use super::{
+        escape_html_attr, inject_safe_base_href, is_blocked_ip, sanitize_html, validate_target_url,
+        FetchTargetError, SANDBOX_CSP_META,
+    };
     use std::net::IpAddr;
+    use url::Url;
 
     #[test]
     fn rejects_loopback_private_link_local_cgnat_and_ipv6_local_ips() {
@@ -1081,5 +1139,48 @@ mod tests {
         assert!(clean.contains("<h1>Welcome</h1>"));
         assert!(clean.contains("https://example.org/safe"));
         assert!(clean.contains("body { color: #111; }"));
+    }
+
+    #[test]
+    fn injects_escaped_safe_base_href_right_after_sandbox_csp() {
+        let dirty = r#"<!doctype html>
+<html lang="en">
+<head>
+  <title>Public Docs</title>
+  <base href="https://evil.example/hijack/">
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body><img src="/img/hero.png" alt="Hero"></body>
+</html>"#;
+
+        let (title, without_base) = sanitize_html(dirty, "example.org");
+        assert_eq!(title, "Public Docs");
+        assert!(!without_base.to_ascii_lowercase().contains("<base"));
+
+        let final_url =
+            Url::parse("https://example.org/docs/guide.html?lang=en&tab='main'#intro")
+                .expect("valid https url");
+        let with_base = inject_safe_base_href(&without_base, &final_url);
+
+        let expected_tag =
+            r#"<base href="https://example.org/docs/guide.html?lang=en&amp;tab=%27main%27">"#;
+        let expected_pair = format!("{SANDBOX_CSP_META}\n{expected_tag}");
+        assert!(
+            with_base.contains(&expected_pair),
+            "Expected safe <base href> immediately after SANDBOX_CSP_META; got:\n{with_base}"
+        );
+        assert!(!with_base.contains("evil.example"));
+        assert!(!with_base.contains("#intro"));
+
+        // Verify attribute escaping covers all HTML attribute metacharacters
+        assert_eq!(
+            escape_html_attr(r#"https://a.test/?x=1&y="2"&z='<3>'"#),
+            "https://a.test/?x=1&amp;y=&quot;2&quot;&amp;z=&#39;&lt;3&gt;&#39;"
+        );
+
+        // Non-http(s) URLs must never produce a <base> tag
+        let file_url = Url::parse("file:///etc/passwd").expect("valid file url");
+        let unchanged = inject_safe_base_href(&without_base, &file_url);
+        assert!(!unchanged.to_ascii_lowercase().contains("<base"));
     }
 }

@@ -1210,6 +1210,7 @@
           '[data-bz-overlay="cognitive-banner"]{position:fixed;bottom:10px;left:10px;padding:5px 10px;border-radius:999px;background:rgba(17,17,20,0.94);border:1px solid rgba(245,158,11,0.65);color:#fcd34d;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.03em;box-shadow:0 6px 18px rgba(0,0,0,0.45);pointer-events:none;z-index:6;}' +
           '[data-bz-overlay="cognitive-box"]{position:fixed;border:2px solid rgba(245,158,11,0.94);background:rgba(245,158,11,0.14);border-radius:6px;box-sizing:border-box;box-shadow:0 0 0 2px rgba(245,158,11,0.16);pointer-events:none;z-index:3;}' +
           '[data-bz-overlay="cognitive-tag"]{position:absolute;top:-17px;left:0;background:#451a03;color:#fde68a;border:1px solid rgba(245,158,11,0.82);border-radius:4px;padding:1px 6px;font:700 9px/13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.38);}' +
+          '[data-bz-overlay="cognitive-box"][data-friction-kind="jargon"] [data-bz-overlay="cognitive-tag"]{bottom:-15px;right:6px;top:auto;left:auto;}' +
           '[data-bz-overlay="focus-pill"][data-edge-flip="below"],[data-bz-overlay="cognitive-tag"][data-edge-flip="below"]{top:calc(100% + 4px);}' +
           '@keyframes bzPulse{0%,100%{opacity:1;}50%{opacity:0.45;}}' +
           '@keyframes bzRipple{0%{transform:translate(-50%,-50%) scale(0.4);opacity:0.95;}100%{transform:translate(-50%,-50%) scale(2.6);opacity:0;}}';
@@ -1424,12 +1425,10 @@
           if (!isClipped && !isJargon) continue;
           if (node.rect.width <= 0 || node.rect.height <= 0) continue;
 
+          const frictionKind = isClipped && isJargon ? 'both' : isClipped ? 'clipped' : 'jargon';
           const box = doc.createElement('div');
           box.setAttribute('data-bz-overlay', 'cognitive-box');
-          box.setAttribute(
-            'data-friction-kind',
-            isClipped && isJargon ? 'both' : isClipped ? 'clipped' : 'jargon'
-          );
+          box.setAttribute('data-friction-kind', frictionKind);
           box.style.left = node.rect.x - 3 + 'px';
           box.style.top = node.rect.y - 3 + 'px';
           box.style.width = node.rect.width + 6 + 'px';
@@ -1437,7 +1436,7 @@
 
           const tag = doc.createElement('span');
           tag.setAttribute('data-bz-overlay', 'cognitive-tag');
-          if (node.rect.y < 28) {
+          if (frictionKind !== 'jargon' && node.rect.y < 28) {
             tag.setAttribute('data-edge-flip', 'below');
             tag.style.top = 'calc(100% + 4px)';
           }

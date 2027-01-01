@@ -261,6 +261,42 @@ describe('ttsClient & TtsProofPanel', () => {
     } satisfies Partial<TtsApiError>);
   });
 
+  it('binds default fetch to globalThis so real browsers never throw Illegal invocation', async () => {
+    const prevFetch = globalThis.fetch;
+    const fakeWav = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+    ]);
+
+    globalThis.fetch = function (this: unknown, input: RequestInfo | URL) {
+      if (this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+      }
+      expect(String(input)).toBe('/api/tts');
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'content-type': 'audio/wav',
+          'x-tts-cache': 'MISS',
+          'x-tts-voice': 'Kore',
+          'x-tts-chars': '24',
+        }),
+        arrayBuffer: async () => fakeWav.buffer,
+      } as unknown as Response);
+    } as typeof fetch;
+
+    try {
+      const res = await requestScreenReaderTts({
+        transcript: 'Button, Submit Application.',
+        voice: 'Kore',
+      });
+      expect(res.byteLength).toBe(fakeWav.byteLength);
+      expect(res.cacheStatus).toBe('MISS');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
   it('renders Before and After blind-user audio controls, disables After until patched, and renders live captions', () => {
     const beforeState = {
       ...createInitialTtsSlotState('Kore'),
