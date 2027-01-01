@@ -42,8 +42,8 @@ All Gemini calls run server-side in Rust over HTTPS with `x-goog-api-key` authen
 1. **`gemini-decision-2` (`POST /v1beta/decisions` via `/api/triage`):** Evaluates four atomic rubrics (`focus_escapability`, `visual_clipping`, `screen_reader_clarity`, `plain_language_clarity`) in a single forward pass with calibrated probability distributions, confidence scores, and zero output tokens.
 2. **`gemini-helium` (`POST /v1beta/interactions` via `/api/persona/step` & `/api/remediate`):**
    - Drives stateful multi-turn persona journeys (`store: true`, `previous_interaction_id`, strict scalar JSON Schema actions: `TAB`, `SHIFT_TAB`, `ENTER`, `SPACE`, `ESCAPE`, `CLICK_ID`, `GOAL_REACHED`, `BLOCKED`) with clean word-boundary summary truncation.
-   - Synthesizes compact **surgical search/replace hunks** (applied in Rust via a 3-tier exact/line-trimmed/whitespace-collapsed matcher, cutting `gemini-4-neon` latency by ~3.4x while preserving untouched lines verbatim, with automatic full-rewrite fallback for `<= 128 KB` pages) and accepts zero-dependency client-captured **Before viewport screenshots** (`SVG <foreignObject> -> JPEG`) for multimodal **Vision + DOM** grounding.
-3. **Conditional Escalation to `gemini-4-neon` (`POST /v1beta/interactions` via `/api/remediate`):** Automatically escalates from `gemini-helium` to `gemini-4-neon` whenever compound barriers co-occur (`focus_escapability == "trapped"` AND at least two severe rubrics `>= 1.5`), or when explicit **Deep Repair** is requested (`thinking_level: "low"` for standard/auto-escalated runs, `"medium"` reserved for Deep Repair).
+   - Synthesizes compact **surgical search/replace hunks** (applied in Rust via a 3-tier exact/line-trimmed/whitespace-collapsed matcher, cutting `gemini-4-neon` latency by ~3.4x while preserving untouched lines verbatim, with automatic full-rewrite fallback for `<= 128 KB` pages) and accepts best-effort, zero-dependency client-captured **Before viewport screenshots** (`SVG <foreignObject> -> JPEG`, for self-contained pages with automatic DOM-only fallback) for multimodal **Vision + DOM** grounding.
+3. **Conditional Escalation to `gemini-4-neon` (`POST /v1beta/interactions` via `/api/remediate`):** Automatically escalates from `gemini-helium` to `gemini-4-neon` whenever compound barriers co-occur (`focus_escapability == "trapped"` OR `persona BLOCKED` AND at least two severe rubrics `>= 1.5`), or when explicit **Deep Repair** is requested (`thinking_level: "low"` for standard/auto-escalated runs, `"medium"` reserved for Deep Repair).
 4. **`gemini-3.8-flash-tts` (`POST /v1beta/interactions` via `/api/tts`):** Generates assistive screen-reader `audio/wav` comparisons (`speech_metadata` styling, `Kore` voice) backed by a bounded **32 MB / 64-entry SHA-256 LRU server cache** (`X-TTS-Cache: HIT|MISS`) and **non-blocking browser background pre-warm** triggered after demo completion so clicking **Hear Blind User (Before)** or **(After)** plays instantaneously with live captions and exact WAV playback durations parsed from RIFF/WAVE PCM headers.
 
 ### Runtime Gemini API Source Map (Direct Verification)
@@ -150,7 +150,7 @@ Optional environment variables (defaults shown):
 ```bash
 cd web
 npm ci
-npm test          # 9 Vitest suites (71 tests)
+npm test          # 10 Vitest suites (74 tests)
 npm run build     # TypeScript check + production Vite bundle into web/dist
 cd ..
 ```
