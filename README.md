@@ -14,7 +14,7 @@ Automated accessibility linters routinely award **94–98 / 100** scores to web 
 - **Low-vision (200% zoom) & compact 360dp mobile users (*Arthur*)** encounter clipped primary CTAs (`overflow: hidden`), sub-44px tap targets, 2.1:1 low-contrast badges, and sticky footers covering confirm buttons.
 - **Non-native & civic-service users (+35% localization expansion, *Amina*)** hit truncated translated labels, color-only status pills, and dense bureaucratic jargon.
 
-**BarrierZero** opens directly on a clean, deceptively normal **Before** webpage tagged `Static Linter: 96/100 ✓` alongside its hidden human barrier count. Click **Simulate & Fix** once to watch an autonomous Gemini persona navigate the live page through its matching **Interactive Empathy Lens**, hit real barriers, transition into **Live Patch Theater** while synthesizing a minimal surgical fix, hot-mount the repaired page into the **After** stage, and re-verify it to **0 defects · Verified Pass** (`trapped → escapable`, `BLOCKED → GOAL REACHED`).
+**BarrierZero** opens directly on a clean, deceptively normal **Before** webpage tagged `Static Linter: 96/100 ✓` alongside its hidden human barrier count. Click **Simulate & Fix** once to watch an autonomous Gemini persona navigate the live page through its matching **Interactive Empathy Lens**, hit real barriers, transition into **Live Patch Theater** while synthesizing a minimal surgical fix, hot-mount the repaired page into the **After** stage, and re-verify it to **0 defects · Verified Pass** (`BLOCKED → GOAL REACHED`, plus `trapped → escapable` on active modal traps).
 
 ---
 
@@ -46,6 +46,13 @@ All Gemini calls run server-side in Rust over HTTPS with `x-goog-api-key` authen
 3. **Conditional Escalation to `gemini-4-neon` (`POST /v1beta/interactions` via `/api/remediate`):** Automatically escalates from `gemini-helium` to `gemini-4-neon` whenever compound barriers co-occur (`focus_escapability == "trapped"` AND at least two severe rubrics `>= 1.5`), or when explicit **Deep Repair** is requested (`thinking_level: "low"` for standard/auto-escalated runs, `"medium"` reserved for Deep Repair).
 4. **`gemini-3.8-flash-tts` (`POST /v1beta/interactions` via `/api/tts`):** Generates assistive screen-reader `audio/wav` comparisons (`speech_metadata` styling, `Kore` voice) backed by a bounded **32 MB / 64-entry SHA-256 LRU server cache** (`X-TTS-Cache: HIT|MISS`) and **non-blocking browser background pre-warm** triggered after demo completion so clicking **Hear Blind User (Before)** or **(After)** plays instantaneously with live captions.
 
+### Runtime Gemini API Source Map (Direct Verification)
+Because the backend is written in zero-dependency-bloat Rust (calling the official Gemini `v1beta` REST endpoints via `reqwest` instead of the JS/Python SDK), judges can verify all live runtime calls directly in `src/`:
+- **Gemini v1beta HTTPS client & deprecated-model guard:** [`src/gemini.rs`](src/gemini.rs) & [`src/config.rs`](src/config.rs)
+- **Single-pass rubric triage (`POST /v1beta/decisions` → `gemini-decision-2`):** [`src/triage.rs`](src/triage.rs)
+- **Stateful persona navigation (`POST /v1beta/interactions` → `gemini-helium`):** [`src/persona.rs`](src/persona.rs)
+- **Surgical patching & auto-escalation (`gemini-helium` → `gemini-4-neon` on `focus_escapability == "trapped"` or `persona BLOCKED` + `>= 2` rubrics `>= 1.5`):** [`src/remediate.rs`](src/remediate.rs) *(Note: on Civic Portal the help modal starts closed, so initial `focus_escapability` reads `escapable → escapable` while Maya's `BLOCKED` trace + 3 severe rubrics trigger `gemini-4-neon`.)*
+- **Screen-reader audio & 32 MB SHA-256 LRU cache (`gemini-3.8-flash-tts`):** [`src/tts.rs`](src/tts.rs)
 ---
 
 ## Interactive Empathy Lenses, Live Patch Theater & Stage-First UX
