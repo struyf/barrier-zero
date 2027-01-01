@@ -505,9 +505,26 @@ pub fn sanitize_html(raw_html: &str, fallback_title: &str) -> (String, String) {
         }
     }
 
+    cleaned = strip_html_comments(&cleaned);
     cleaned = sanitize_tag_attributes(&cleaned);
     let sanitized = inject_sandbox_csp(&cleaned);
     (title, sanitized)
+}
+
+fn strip_html_comments(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 4..];
+        if let Some(end) = after_open.find("-->") {
+            rest = &after_open[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn extract_title(html: &str, fallback: &str) -> String {

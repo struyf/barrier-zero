@@ -2223,10 +2223,18 @@ export class StudioApp {
       this.updateStageSubtitles(cleanTitle, 'Waiting for patch');
       this.renderAfterPlaceholderTelemetry();
       this.closeCustomDrawer();
-      this.showBanner(
-        'success',
-        `Loaded "${cleanTitle}" (${formatKb(res.byte_len)}) with SSRF & script sanitization active.`
-      );
+      const sanitizedBytes = new TextEncoder().encode(res.sanitized_html).length;
+      if (sanitizedBytes > 128 * 1024) {
+        this.showBanner(
+          'error',
+          `Loaded "${cleanTitle}" (${formatKb(sanitizedBytes)}). Inspection and triage work now; auto-remediation caps HTML at 128 KB (trim extra markup in Custom HTML to patch).`
+        );
+      } else {
+        this.showBanner(
+          'success',
+          `Loaded "${cleanTitle}" (${formatKb(sanitizedBytes)}) with SSRF & script sanitization active.`
+        );
+      }
 
       await this.waitAnimationFrame();
       await Promise.allSettled([
@@ -3236,7 +3244,12 @@ export class StudioApp {
       const categories = summarizeDetectedBarrierCategories(beforeSnap, beforeTriage);
       const willEscalate =
         this.remediationState.deepRepair ||
-        (beforeTriage ? shouldRecommendNeonEscalation(beforeTriage.answers) : false);
+        (beforeTriage
+          ? shouldRecommendNeonEscalation(
+              beforeTriage.answers,
+              this.personaState.before.status === 'blocked'
+            )
+          : false);
       const activeModel =
         this.remediationState.result?.model_used ??
         (willEscalate ? this.escalationModelName : this.reasoningModelName);

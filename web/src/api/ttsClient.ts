@@ -147,27 +147,30 @@ export function buildScreenReaderTranscript(opts: {
 
   // 1. Live Persona timeline announcements take top priority when steps have executed on this slot.
   if (personaSession && personaSession.steps.length > 0) {
-    const parts: string[] = [
-      slot === 'before'
-        ? `Before remediation, ${title}.`
-        : `After remediation, ${title}.`,
-    ];
+    const parts: string[] = [slot === 'before' ? 'Before fix.' : 'After fix.'];
 
-    for (const step of personaSession.steps) {
-      const spoken = step.spoken_screen_reader.trim();
-      if (spoken) {
-        parts.push(spoken.endsWith('.') || spoken.endsWith('!') || spoken.endsWith('?') ? spoken : `${spoken}.`);
-      }
-    }
+    // Keep the most informative 2-3 spoken turns (prioritizing the final blocker/goal turn)
+    // so live playback is crisp (~7-9s) and stays word-for-word aligned with live captions.
+    const spokenSteps = personaSession.steps
+      .map((s) => s.spoken_screen_reader.trim())
+      .filter((s) => s.length > 0)
+      .map((s) => (s.endsWith('.') || s.endsWith('!') || s.endsWith('?') ? s : `${s}.`));
+
+    const keySpoken =
+      spokenSteps.length <= 2
+        ? spokenSteps
+        : [spokenSteps[0], spokenSteps[spokenSteps.length - 1]];
+    parts.push(...keySpoken);
 
     if (personaSession.status === 'blocked' && personaSession.final_barrier_summary) {
-      parts.push(`Navigation blocked. ${personaSession.final_barrier_summary}`);
+      const summary = personaSession.final_barrier_summary.trim();
+      parts.push(`Navigation blocked. ${summary}`);
     } else if (personaSession.status === 'goal_reached') {
-      parts.push('User goal completed cleanly with clear screen reader feedback.');
+      parts.push('Goal reached cleanly with clear screen-reader labels.');
     }
 
     return {
-      transcript: joinUniqueSentences(parts),
+      transcript: joinUniqueSentences(parts, 320),
       source: 'persona_timeline',
       sourceLabel: `Live Persona Trace (${personaSession.steps.length} ${personaSession.steps.length === 1 ? 'turn' : 'turns'})`,
       defectCount: snapshot?.defects.length ?? 0,

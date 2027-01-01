@@ -70,9 +70,12 @@ export function classifyScoreSeverity(score: number | null | undefined): ScoreSe
  * Escalate from `gemini-helium` to `gemini-4-neon` when `focus_escapability == "trapped"`
  * AND at least 2 severe rubric scores (`>= 1.5`) co-occur.
  */
-export function shouldRecommendNeonEscalation(answers: TriageAnswers): boolean {
-  const trapped = answers.focus_escapability.choice === 'trapped';
-  if (!trapped) return false;
+export function shouldRecommendNeonEscalation(
+  answers: TriageAnswers,
+  personaBlocked = false
+): boolean {
+  const trappedOrBlocked = answers.focus_escapability.choice === 'trapped' || personaBlocked;
+  if (!trappedOrBlocked) return false;
   const severeCount = [
     answers.visual_clipping.score ?? 0,
     answers.screen_reader_clarity.score ?? 0,

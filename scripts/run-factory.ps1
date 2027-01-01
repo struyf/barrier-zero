@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ProjDir     = Split-Path -Parent $PSScriptRoot
-$TasksFile   = Join-Path $ProjDir 'TASKS.md'
+$TasksFile   = Join-Path $ProjDir 'docs\TASKS.md'
 $BuilderFile = Join-Path $PSScriptRoot 'builder.md'
 $Utf8NoBom   = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $Utf8NoBom

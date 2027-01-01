@@ -93,14 +93,31 @@ struct RawRemediationOutput {
 }
 
 /// Evaluates whether remediation should run on `gemini-helium` or automatically escalate
-/// to `gemini-4-neon` per `SPEC.md`:
+/// to `gemini-4-neon`:
 /// - `deep_repair: true` explicitly requested, OR
-/// - `focus_escapability == "trapped"` AND at least 2 severe rubric scores (`>= 1.5`) co-occur.
+/// - (`focus_escapability == "trapped"` OR persona trace hit `BLOCKED` / modal trap)
+///   AND at least 2 severe rubric scores (`>= 1.5`) co-occur.
 pub fn select_remediation_model(
     reasoning_model: &str,
     escalation_model: &str,
     deep_repair: bool,
     triage_summary: Option<&Value>,
+) -> ModelSelection {
+    select_remediation_model_with_trace(
+        reasoning_model,
+        escalation_model,
+        deep_repair,
+        triage_summary,
+        &[],
+    )
+}
+
+pub fn select_remediation_model_with_trace(
+    reasoning_model: &str,
+    escalation_model: &str,
+    deep_repair: bool,
+    triage_summary: Option<&Value>,
+    failed_trace: &[Value],
 ) -> ModelSelection {
     if deep_repair {
         return ModelSelection {
@@ -120,7 +137,17 @@ pub fn select_remediation_model(
             .and_then(Value::as_str)
             .is_some_and(|c| c.eq_ignore_ascii_case("trapped"));
 
-        if focus_trapped {
+        let trace_blocked = failed_trace.iter().any(|step| {
+            step.get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|a| a.eq_ignore_ascii_case("BLOCKED"))
+                || step
+                    .get("modal_trap_detected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+        });
+
+        if focus_trapped || trace_blocked {
             let severe_rubrics: Vec<&str> = [
                 ("visual_clipping", "visual_clipping"),
                 ("screen_reader_clarity", "screen_reader_clarity"),
@@ -137,11 +164,16 @@ pub fn select_remediation_model(
             .collect();
 
             if severe_rubrics.len() >= 2 {
+                let trigger = if focus_trapped {
+                    "focus_escapability=trapped"
+                } else {
+                    "persona BLOCKED"
+                };
                 return ModelSelection {
                     model_used: escalation_model.to_string(),
                     escalated: true,
                     escalation_reason: Some(format!(
-                        "Compound barrier detected: focus_escapability=trapped with {} severe rubrics ({}) >= 1.5.",
+                        "Compound barrier detected: {trigger} with {} severe rubrics ({}) >= 1.5.",
                         severe_rubrics.len(),
                         severe_rubrics.join(", ")
                     )),
@@ -1626,11 +1658,12 @@ pub async fn run_remediation(
             message,
         });
     }
-    let selection = select_remediation_model(
+    let selection = select_remediation_model_with_trace(
         reasoning_model,
         escalation_model,
         req.deep_repair,
         req.triage_summary.as_ref(),
+        &req.failed_trace,
     );
 
     let interaction_req =
@@ -1733,6 +1766,26 @@ mod tests {
         let forced = select_remediation_model("gemini-helium", "gemini-4-neon", true, None);
         assert!(forced.escalated);
         assert_eq!(forced.model_used, "gemini-4-neon");
+
+        // Persona BLOCKED + >=2 severe rubrics escalates even when initial triage was escapable
+        let escapable_severe = json!({
+            "answers": {
+                "focus_escapability": { "choice": "escapable" },
+                "visual_clipping": { "score": 1.6 },
+                "screen_reader_clarity": { "score": 1.9 },
+                "plain_language_clarity": { "score": 1.7 }
+            }
+        });
+        let blocked_trace = vec![json!({ "step_index": 2, "action": "BLOCKED" })];
+        let blocked_escalated = select_remediation_model_with_trace(
+            "gemini-helium",
+            "gemini-4-neon",
+            false,
+            Some(&escapable_severe),
+            &blocked_trace,
+        );
+        assert!(blocked_escalated.escalated);
+        assert_eq!(blocked_escalated.model_used, "gemini-4-neon");
     }
 
     #[test]

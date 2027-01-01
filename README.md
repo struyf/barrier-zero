@@ -1,6 +1,6 @@
 # BarrierZero
 
-**Autonomous Multimodal Web Accessibility, Localization & Cognitive-Friction Simulator with Closed-Loop Live Code Remediation.**
+**Autonomous Web Accessibility, Localization & Cognitive-Friction Simulator with Closed-Loop Live Code Remediation and Screen-Reader Audio Proof.**
 
 - **Live Public App (Google Cloud Run — zero login, zero API-key wall):** [https://barrier-zero-svjmvfhtsq-ew.a.run.app](https://barrier-zero-svjmvfhtsq-ew.a.run.app)
 - **Built newly for:** *Build the future with the Gemini API (New Year Virtual Hackathon, Dec 31, 2026 – Jan 10, 2027)*
@@ -27,7 +27,7 @@ flowchart LR
     DEC["POST /v1beta/decisions<br/>gemini-decision-2<br/>(Single-Pass Calibrated Rubrics)"]
     PER["POST /v1beta/interactions<br/>gemini-helium<br/>(Stateful Persona Navigation)"]
     REM["POST /v1beta/interactions<br/>gemini-helium -> gemini-4-neon<br/>(Surgical Patch + Conditional Escalation)"]
-    TTS["POST /v1beta/interactions<br/>gemini-3.8-flash-tts<br/>(32 MB SHA-256 LRU Cache + 0-ms Pre-Warm)"]
+    TTS["POST /v1beta/interactions<br/>gemini-3.8-flash-tts<br/>(32 MB SHA-256 LRU Cache + Background Pre-Warm)"]
 
     UI -->|"ProbeSnapshot JSON"| API
     API --> DEC
@@ -44,7 +44,7 @@ All Gemini calls run server-side in Rust over HTTPS with `x-goog-api-key` authen
    - Drives stateful multi-turn persona journeys (`store: true`, `previous_interaction_id`, strict scalar JSON Schema actions: `TAB`, `SHIFT_TAB`, `ENTER`, `SPACE`, `ESCAPE`, `CLICK_ID`, `GOAL_REACHED`, `BLOCKED`) with clean word-boundary summary truncation.
    - Synthesizes surgical HTML/CSS/ARIA and plain-language patches while preserving multi-line formatting (with probe-artifact stripping, Markdown fence cleanup, literal `\n` unescaping, and a deterministic Rust pretty-formatter fallback).
 3. **Conditional Escalation to `gemini-4-neon` (`POST /v1beta/interactions` via `/api/remediate`):** Automatically escalates from `gemini-helium` to `gemini-4-neon` whenever compound barriers co-occur (`focus_escapability == "trapped"` AND at least two severe rubrics `>= 1.5`), or when explicit **Deep Repair** is requested (`thinking_level: "low"` for standard/auto-escalated runs, `"medium"` reserved for Deep Repair).
-4. **`gemini-3.8-flash-tts` (`POST /v1beta/interactions` via `/api/tts`):** Generates assistive screen-reader `audio/wav` comparisons (`speech_metadata` styling, `Kore` voice) backed by a bounded **32 MB / 64-entry SHA-256 LRU server cache** (`X-TTS-Cache: HIT|MISS`) and **non-blocking 0-ms browser background pre-warm** triggered after demo completion so clicking **Hear Blind User (Before)** or **(After)** plays instantaneously with live captions.
+4. **`gemini-3.8-flash-tts` (`POST /v1beta/interactions` via `/api/tts`):** Generates assistive screen-reader `audio/wav` comparisons (`speech_metadata` styling, `Kore` voice) backed by a bounded **32 MB / 64-entry SHA-256 LRU server cache** (`X-TTS-Cache: HIT|MISS`) and **non-blocking browser background pre-warm** triggered after demo completion so clicking **Hear Blind User (Before)** or **(After)** plays instantaneously with live captions.
 
 ---
 
@@ -68,7 +68,7 @@ All Gemini calls run server-side in Rust over HTTPS with `x-goog-api-key` authen
 | `shift-roster` | Workplace Shift & Leave Swap Portal | `94 / 100` | Amina · +35% i18n | Visual-only switches missing `role="switch"` / `aria-checked`, color-only urgent pills, +35% header clipping |
 
 ### Developer Handoff (`Code Diff` Tab)
-Every remediation run provides instant client-side export controls right above the syntax-highlighted multi-hunk Unified Git Diff:
+Every remediation run provides one-click client-side export controls right above the syntax-highlighted multi-hunk Unified Git Diff:
 - **`Copy Diff`** — Copies the unified Git diff (`--- a/target.html`, `+++ b/target.html`) to the clipboard.
 - **`Download .patch`** — Downloads a standard `barrierzero-<target>.patch` file.
 - **`Download .html`** — Downloads the self-contained remediated HTML document.
@@ -160,3 +160,7 @@ Open `http://localhost:8080` and click **Simulate & Fix**.
 ## License
 
 MIT License. See `Cargo.toml` and repository files for open-source dependency attributions.
+
+---
+
+Built solo by **Matthias Struyf** (@struyf) for *Build the future with the Gemini API (New Year Virtual Hackathon)* — MIT License.
