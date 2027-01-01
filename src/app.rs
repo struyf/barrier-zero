@@ -14,8 +14,9 @@ use crate::{
     },
 };
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -31,6 +32,26 @@ use tower_http::{
 };
 
 pub const MAX_API_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_ROUTER_BODY_BYTES: usize = 1024 * 1024;
+
+pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    resp
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -396,7 +417,7 @@ async fn remediate_handler(
     }
 }
 
-pub fn build_api_router(state: AppState) -> Router {
+fn build_base_api_router(state: AppState) -> Router {
     let mutation_routes = Router::new()
         .route("/api/fetch-target", post(fetch_target_handler))
         .route("/api/triage", post(triage_handler))
@@ -409,8 +430,14 @@ pub fn build_api_router(state: AppState) -> Router {
         .route("/api/health", get(health_handler))
         .route("/api/targets", get(targets_handler))
         .merge(mutation_routes)
-        .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+pub fn build_api_router(state: AppState) -> Router {
+    build_base_api_router(state)
+        .layer(DefaultBodyLimit::max(MAX_ROUTER_BODY_BYTES))
+        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(security_headers_middleware))
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -418,7 +445,11 @@ pub fn build_router(state: AppState) -> Router {
     let static_files =
         ServeDir::new(&state.config.static_dir).not_found_service(ServeFile::new(index_fallback));
 
-    build_api_router(state).fallback_service(static_files)
+    build_base_api_router(state)
+        .fallback_service(static_files)
+        .layer(DefaultBodyLimit::max(MAX_ROUTER_BODY_BYTES))
+        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(security_headers_middleware))
 }
 
 #[cfg(test)]

@@ -1112,4 +1112,145 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
     rawForm.dispatchEvent(afterDestroySubmit);
     expect(submitUnpreventedAfterDestroy).toBe(true);
   });
+
+  it('clamps left-edge and bottom-edge defect tags and avoids overlapping lower-priority tags', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <button id="left-upvote" type="button" style="background:#1d4ed8;color:#ffffff;">▲</button>
+      <div id="critical-card" onclick="window.__hit=1" style="background:#ffffff;color:#0f172a;">Critical Card</div>
+      <button id="adjacent-small" type="button" style="background:#1d4ed8;color:#ffffff;">Info</button>
+      <button id="bottom-small" type="button" style="background:#1d4ed8;color:#ffffff;">Footer</button>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 640, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 600, configurable: true });
+
+    const leftUpvote = doc.getElementById('left-upvote')!;
+    const criticalCard = doc.getElementById('critical-card')!;
+    const adjacentSmall = doc.getElementById('adjacent-small')!;
+    const bottomSmall = doc.getElementById('bottom-small')!;
+
+    // Left-edge narrow control: x + width = 8 + 16 = 24 < 76 -> left: 0; right: auto
+    mockRect(leftUpvote, { left: 8, top: 20, width: 16, height: 16 });
+    // Two overlapping controls: criticalCard (critical) vs adjacentSmall (medium) at the same right/bottom area
+    mockRect(criticalCard, { left: 260, top: 180, width: 90, height: 32 });
+    mockRect(adjacentSmall, { left: 315, top: 182, width: 34, height: 30 });
+    // Bottom-edge control: y + height + 18 = 582 + 24 + 18 = 624 > 600 -> top: -16px; bottom: auto
+    mockRect(bottomSmall, { left: 300, top: 582, width: 34, height: 24 });
+
+    const probe = createProbeInWindow(win, doc, { showOverlays: true, viewportMode: 'desktop' });
+    probe.runProbe();
+
+    const overlayRoot = doc.getElementById('bz-overlay-root')!;
+    const leftId = leftUpvote.getAttribute('data-bz-id')!;
+    const criticalId = criticalCard.getAttribute('data-bz-id')!;
+    const adjacentId = adjacentSmall.getAttribute('data-bz-id')!;
+    const bottomId = bottomSmall.getAttribute('data-bz-id')!;
+
+    // Left-edge tag anchored left: 0; right: auto
+    const leftBox = overlayRoot.querySelector<HTMLElement>(
+      `[data-bz-overlay="defect-box"][data-target-node-id="${leftId}"]`
+    )!;
+    const leftTag = leftBox.querySelector<HTMLElement>('[data-bz-overlay="defect-tag"]')!;
+    expect(leftTag).not.toBeNull();
+    expect(leftTag.style.left === '0px' || leftTag.style.left === '0').toBe(true);
+    expect(leftTag.style.right).toBe('auto');
+
+    // Bottom-edge tag flipped above box: top: -16px; bottom: auto
+    const bottomBox = overlayRoot.querySelector<HTMLElement>(
+      `[data-bz-overlay="defect-box"][data-target-node-id="${bottomId}"]`
+    )!;
+    const bottomTag = bottomBox.querySelector<HTMLElement>('[data-bz-overlay="defect-tag"]')!;
+    expect(bottomTag).not.toBeNull();
+    expect(bottomTag.style.top).toBe('-16px');
+    expect(bottomTag.style.bottom).toBe('auto');
+
+    // Overlapping pair: BOTH dashed boxes remain visible, but higher-severity criticalCard wins the tag
+    const criticalBox = overlayRoot.querySelector<HTMLElement>(
+      `[data-bz-overlay="defect-box"][data-target-node-id="${criticalId}"]`
+    )!;
+    const adjacentBox = overlayRoot.querySelector<HTMLElement>(
+      `[data-bz-overlay="defect-box"][data-target-node-id="${adjacentId}"]`
+    )!;
+    expect(criticalBox).not.toBeNull();
+    expect(adjacentBox).not.toBeNull();
+    expect(criticalBox.querySelector('[data-bz-overlay="defect-tag"]')).not.toBeNull();
+    expect(adjacentBox.querySelector('[data-bz-overlay="defect-tag"]')).toBeNull();
+
+    // Non-dense page (<= 24 defect nodes) must NOT show overflow pill
+    expect(overlayRoot.querySelector('[data-bz-overlay="defect-overflow-pill"]')).toBeNull();
+
+    probe.destroy();
+  });
+
+  it('caps defect-tag pills to 18 highest-priority non-overlapping items on dense pages (>24 defect nodes) and shows overflow pill', () => {
+    const controls: string[] = [];
+    // 26 medium-severity small buttons placed first in DOM
+    for (let i = 0; i < 26; i += 1) {
+      controls.push(
+        `<button id="med-${i}" type="button" style="background:#1d4ed8;color:#ffffff;">Item ${i}</button>`
+      );
+    }
+    // 4 critical/high-severity controls placed last in DOM to verify severity-first prioritization
+    for (let i = 0; i < 4; i += 1) {
+      controls.push(
+        `<div id="crit-${i}" onclick="window.__c=${i}" style="background:#ffffff;color:#0f172a;">Action ${i}</div>`
+      );
+    }
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">${controls.join('')}</body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 1200, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 900, configurable: true });
+
+    // Place all 30 controls on a spacious grid so none collide with each other
+    for (let i = 0; i < 26; i += 1) {
+      const col = i % 5;
+      const row = Math.floor(i / 5);
+      mockRect(doc.getElementById(`med-${i}`)!, {
+        left: 90 + col * 200,
+        top: 20 + row * 90,
+        width: 34,
+        height: 28,
+      });
+    }
+    for (let i = 0; i < 4; i += 1) {
+      mockRect(doc.getElementById(`crit-${i}`)!, {
+        left: 90 + i * 220,
+        top: 620,
+        width: 110,
+        height: 36,
+      });
+    }
+
+    const probe = createProbeInWindow(win, doc, { showOverlays: true, viewportMode: 'desktop' });
+    const snap = probe.runProbe();
+    expect(snap.defects.length).toBeGreaterThanOrEqual(30);
+
+    const overlayRoot = doc.getElementById('bz-overlay-root')!;
+    const defectBoxes = overlayRoot.querySelectorAll('[data-bz-overlay="defect-box"]');
+    const defectTags = overlayRoot.querySelectorAll('[data-bz-overlay="defect-tag"]');
+    expect(defectBoxes).toHaveLength(30);
+    expect(defectTags).toHaveLength(18);
+
+    // Every critical control placed at the bottom of the DOM MUST still receive a defect-tag
+    for (let i = 0; i < 4; i += 1) {
+      const critId = doc.getElementById(`crit-${i}`)!.getAttribute('data-bz-id')!;
+      const critBox = overlayRoot.querySelector(
+        `[data-bz-overlay="defect-box"][data-target-node-id="${critId}"]`
+      )!;
+      expect(critBox.querySelector('[data-bz-overlay="defect-tag"]')).not.toBeNull();
+    }
+
+    // Overflow pill shows exact count of remaining barriers (30 - 18 = 12)
+    const overflowPill = overlayRoot.querySelector('[data-bz-overlay="defect-overflow-pill"]');
+    expect(overflowPill).not.toBeNull();
+    expect(overflowPill?.textContent).toBe('+12 more barriers in inspector');
+
+    probe.destroy();
+  });
 });

@@ -1197,6 +1197,7 @@
           '[data-bz-overlay="defect-box"][data-severity="medium"]{border-color:rgba(251,191,36,0.9);background:rgba(251,191,36,0.08);}' +
           '[data-bz-overlay="defect-tag"]{position:absolute;bottom:-16px;right:0;background:#4c0519;color:#fecdd3;border:1px solid rgba(251,113,133,0.7);border-radius:3px;padding:0 4px;font:700 9px/13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;}' +
           '[data-bz-overlay="defect-box"][data-severity="medium"] [data-bz-overlay="defect-tag"]{background:#451a03;color:#fde68a;border-color:rgba(251,191,36,0.7);}' +
+          '[data-bz-overlay="defect-overflow-pill"]{position:fixed;bottom:10px;right:10px;padding:4px 9px;border-radius:999px;background:rgba(17,17,20,0.92);border:1px solid rgba(251,113,133,0.55);color:#fecdd3;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.02em;box-shadow:0 6px 18px rgba(0,0,0,0.45);pointer-events:none;z-index:6;white-space:nowrap;}' +
           '[data-bz-overlay="highlight-ring"]{position:fixed;border:2.5px solid #f472b6;border-radius:6px;box-shadow:0 0 0 4px rgba(244,114,182,0.3);pointer-events:none;box-sizing:border-box;z-index:5;animation:bzPulse 1.1s ease-in-out infinite;}' +
           '[data-bz-overlay="ripple"]{position:fixed;border-radius:999px;border:2px solid #38bdf8;pointer-events:none;z-index:5;transform:translate(-50%,-50%) scale(0.4);opacity:0.95;animation:bzRipple 520ms ease-out forwards;}' +
           '[data-bz-overlay="blind-backdrop"]{position:fixed;inset:0;background:rgba(6,6,10,0.94);pointer-events:none;z-index:1;}' +
@@ -1282,6 +1283,30 @@
         text: roleLabel + ' — "' + name + '"' + suffix,
         unlabeled: false,
       };
+    }
+
+    function severityRank(severity) {
+      switch (severity) {
+        case 'critical':
+          return 4;
+        case 'high':
+          return 3;
+        case 'medium':
+          return 2;
+        case 'low':
+          return 1;
+        default:
+          return 0;
+      }
+    }
+
+    function tagRectsCollide(a, b, pad) {
+      return (
+        a.left < b.right + pad &&
+        a.right + pad > b.left &&
+        a.top < b.bottom + pad &&
+        a.bottom + pad > b.top
+      );
     }
 
     function shortDefectLabel(kind) {
@@ -1457,6 +1482,10 @@
       }
 
       // Defect outlines (group by node_id so badges don't stack messily; scoped to active modal when open)
+      const vp = {
+        width: snapshot.viewport_width || getViewportDimensions().width,
+        height: snapshot.viewport_height || getViewportDimensions().height,
+      };
       const defectsByNode = new Map();
       for (let i = 0; i < snapshot.defects.length; i += 1) {
         const d = snapshot.defects[i];
@@ -1468,9 +1497,44 @@
         defectsByNode.get(d.node_id).push(d);
       }
 
+      const sortedDefectEntries = [];
       defectsByNode.forEach(function (list, nodeId) {
         const node = nodeMap.get(nodeId);
         if (!node || node.rect.width <= 0 || node.rect.height <= 0) return;
+        const prioritizedList = list.slice().sort(function (a, b) {
+          return severityRank(b.severity) - severityRank(a.severity);
+        });
+        const maxRank = prioritizedList.length > 0 ? severityRank(prioritizedList[0].severity) : 0;
+        sortedDefectEntries.push({
+          nodeId: nodeId,
+          node: node,
+          list: prioritizedList,
+          maxRank: maxRank,
+        });
+      });
+
+      sortedDefectEntries.sort(function (a, b) {
+        if (b.maxRank !== a.maxRank) return b.maxRank - a.maxRank;
+        if (a.node.rect.y !== b.node.rect.y) return a.node.rect.y - b.node.rect.y;
+        return a.node.rect.x - b.node.rect.x;
+      });
+
+      const isDensePage = defectsByNode.size > 24;
+      const maxDefectTags = isDensePage ? 18 : Infinity;
+      const placedTagRects = [];
+      let renderedTagCount = 0;
+
+      for (let i = 0; i < sortedDefectEntries.length; i += 1) {
+        const entry = sortedDefectEntries[i];
+        const nodeId = entry.nodeId;
+        const node = entry.node;
+        const list = entry.list;
+
+        const boxLeft = node.rect.x - 2;
+        const boxTop = node.rect.y - 2;
+        const boxWidth = node.rect.width + 4;
+        const boxHeight = node.rect.height + 4;
+
         const box = doc.createElement('div');
         box.setAttribute('data-bz-overlay', 'defect-box');
         box.setAttribute('data-target-node-id', nodeId);
@@ -1478,22 +1542,74 @@
           return d.severity === 'critical' || d.severity === 'high';
         });
         box.setAttribute('data-severity', hasSevere ? 'high' : 'medium');
-        box.style.left = node.rect.x - 2 + 'px';
-        box.style.top = node.rect.y - 2 + 'px';
-        box.style.width = node.rect.width + 4 + 'px';
-        box.style.height = node.rect.height + 4 + 'px';
+        box.style.left = boxLeft + 'px';
+        box.style.top = boxTop + 'px';
+        box.style.width = boxWidth + 'px';
+        box.style.height = boxHeight + 'px';
 
-        const tag = doc.createElement('span');
-        tag.setAttribute('data-bz-overlay', 'defect-tag');
-        tag.textContent = list
+        const label = list
           .slice(0, 2)
           .map(function (d) {
             return shortDefectLabel(d.kind);
           })
           .join(' · ');
-        box.appendChild(tag);
+
+        const anchorLeft = node.rect.x + node.rect.width < 76;
+        const flipAbove = node.rect.y + node.rect.height + 18 > vp.height;
+
+        const estWidth = label.length * 6 + 10;
+        const estHeight = 15;
+        const estLeft = anchorLeft ? boxLeft : boxLeft + boxWidth - estWidth;
+        const estTop = flipAbove ? boxTop - 16 : boxTop + boxHeight + 16 - estHeight;
+        const candidateTagRect = {
+          left: estLeft,
+          top: estTop,
+          right: estLeft + estWidth,
+          bottom: estTop + estHeight,
+        };
+
+        const hasRealRect = node.rect.width > 0 && node.rect.height > 0;
+        let collides = false;
+        if (hasRealRect) {
+          for (let j = 0; j < placedTagRects.length; j += 1) {
+            if (tagRectsCollide(candidateTagRect, placedTagRects[j], 2)) {
+              collides = true;
+              break;
+            }
+          }
+        }
+
+        if (renderedTagCount < maxDefectTags && !collides) {
+          const tag = doc.createElement('span');
+          tag.setAttribute('data-bz-overlay', 'defect-tag');
+          if (anchorLeft) {
+            tag.style.left = '0';
+            tag.style.right = 'auto';
+          }
+          if (flipAbove) {
+            tag.style.top = '-16px';
+            tag.style.bottom = 'auto';
+          }
+          tag.textContent = label;
+          box.appendChild(tag);
+          if (hasRealRect) {
+            placedTagRects.push(candidateTagRect);
+          }
+          renderedTagCount += 1;
+        }
+
         root.appendChild(box);
-      });
+      }
+
+      if (isDensePage) {
+        const omittedCount = Math.max(0, defectsByNode.size - renderedTagCount);
+        if (omittedCount > 0) {
+          const overflowPill = doc.createElement('div');
+          overflowPill.setAttribute('data-bz-overlay', 'defect-overflow-pill');
+          overflowPill.textContent = '+' + omittedCount + ' more barriers in inspector';
+          root.appendChild(overflowPill);
+        }
+      }
 
       // Highlighted inspector target
       if (highlightedNodeId) {
