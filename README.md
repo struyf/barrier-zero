@@ -23,7 +23,7 @@ Automated accessibility linters routinely award **94–98 / 100** scores to web 
 ```mermaid
 flowchart LR
     UI["Stage-First Web Studio (TypeScript + Vite)<br/>Empathy Lenses + Live Keystroke HUD + Patch Theater + PR Report Export"]
-    API["Rust Axum Server (6.95 MB FROM scratch on Cloud Run)<br/>SSRF Guard + Safe Base Href + Rate Limiter + Security Headers + Diff Engine"]
+    API["Rust Axum Server (6.7 MB FROM scratch on Cloud Run)<br/>SSRF Guard + Safe Base Href + Rate Limiter + Security Headers + Diff Engine"]
     DEC["POST /v1beta/decisions<br/>gemini-decision-2<br/>(Single-Pass Calibrated Rubrics)"]
     PER["POST /v1beta/interactions<br/>gemini-helium<br/>(Stateful Persona Navigation)"]
     REM["POST /v1beta/interactions<br/>gemini-helium -> gemini-4-neon<br/>(Surgical Patch + Conditional Escalation)"]
@@ -100,7 +100,7 @@ Users can paste **Custom HTML/CSS** or fetch any live public webpage via **URL /
 - **Zero-404 Asset Hygiene, Dogfooding A11y & Minimal Container:**
   - Branded `B0` inline SVG favicon + `GET /favicon.ico` route (**0 network 404s** in DevTools).
   - Dogfooded UI accessibility: visually hidden `Skip to main workspace` skip-link (`:focus-visible`), `0` contrast or label defects, and accessible keyboard focus across controls.
-  - Multi-stage `Dockerfile` builds `web/dist` and cross-compiles a static `x86_64-unknown-linux-musl` Rust binary (`reqwest` + `rustls-tls-webpki-roots`) into a **`6.95 MB` `FROM scratch`** container running as unprivileged user `65532:65532` on Google Cloud Run (`europe-west1`).
+  - Multi-stage `Dockerfile` builds `web/dist` and cross-compiles a static `x86_64-unknown-linux-musl` Rust binary (`reqwest` + `rustls-tls-webpki-roots`) into a **`6.7 MB` `FROM scratch`** container running as unprivileged user `65532:65532` on Google Cloud Run (`europe-west1`).
 
 ---
 
