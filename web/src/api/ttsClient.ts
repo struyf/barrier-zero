@@ -267,6 +267,50 @@ export function buildScreenReaderTranscript(opts: {
   };
 }
 
+/**
+ * Parses exact playback duration (in seconds) from a RIFF/WAVE PCM buffer by
+ * inspecting the `fmt ` byteRate and `data` chunk size. Returns null for non-WAV
+ * or minimal mock buffers.
+ */
+export function parseWavDurationSeconds(buf: ArrayBuffer): number | null {
+  if (buf.byteLength < 44) return null;
+  const view = new DataView(buf);
+  const tagAt = (offset: number): string =>
+    String.fromCharCode(
+      view.getUint8(offset),
+      view.getUint8(offset + 1),
+      view.getUint8(offset + 2),
+      view.getUint8(offset + 3)
+    );
+  if (tagAt(0) !== 'RIFF' || tagAt(8) !== 'WAVE') return null;
+
+  let byteRate = 0;
+  let dataSize: number | null = null;
+  let offset = 12;
+
+  while (offset + 8 <= buf.byteLength) {
+    const id = tagAt(offset);
+    const size = view.getUint32(offset + 4, true);
+    const payloadStart = offset + 8;
+    if (id === 'fmt ' && payloadStart + 12 <= buf.byteLength) {
+      byteRate = view.getUint32(payloadStart + 8, true);
+    } else if (id === 'data') {
+      const available = Math.max(0, buf.byteLength - payloadStart);
+      dataSize = size > 0 && size <= available ? size : available;
+      break;
+    }
+    const step = 8 + size + (size % 2);
+    if (step <= 8) break;
+    offset += step;
+  }
+
+  if (byteRate <= 0) return null;
+  const bytes = dataSize ?? Math.max(0, buf.byteLength - 44);
+  if (bytes <= 0) return null;
+  const sec = bytes / byteRate;
+  return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 100) / 100 : null;
+}
+
 export function createInitialTtsSlotState(voice: string = DEFAULT_TTS_VOICE): TtsSlotState {
   return {
     status: 'idle',
@@ -280,6 +324,7 @@ export function createInitialTtsSlotState(voice: string = DEFAULT_TTS_VOICE): Tt
     cacheStatus: null,
     latencyMs: null,
     byteLength: null,
+    durationSec: null,
     chars: 0,
     cacheKeyPrefix: null,
     error: null,
@@ -372,6 +417,7 @@ export async function requestScreenReaderTts(
     chars,
     latencyMs,
     byteLength: buf.byteLength,
+    durationSec: parseWavDurationSeconds(buf),
     cacheKeyPrefix,
     transcript: cappedTranscript,
   };

@@ -177,8 +177,10 @@ pub fn extract_client_ip(
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
     {
-        if let Some(first) = xff.split(',').next().map(str::trim) {
-            if let Ok(ip) = first.parse::<IpAddr>() {
+        // Cloud Run / Google Front End appends the real client IP on the right.
+        // Reading right-to-left prevents clients from spoofing left-hand entries.
+        for candidate in xff.split(',').rev().map(str::trim) {
+            if let Ok(ip) = candidate.parse::<IpAddr>() {
                 return ip;
             }
         }
@@ -1678,5 +1680,29 @@ mod tests {
         );
 
         server_handle.abort();
+    }
+
+    #[test]
+    fn extract_client_ip_uses_rightmost_proxy_appended_xff_entry() {
+        use super::extract_client_ip;
+        use axum::http::HeaderMap;
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            "10.0.0.1, 198.51.100.7, 203.0.113.42".parse().unwrap(),
+        );
+        assert_eq!(
+            extract_client_ip(&headers, None),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42))
+        );
+
+        let mut malformed = HeaderMap::new();
+        malformed.insert("x-forwarded-for", "203.0.113.9, not-an-ip".parse().unwrap());
+        assert_eq!(
+            extract_client_ip(&malformed, None),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))
+        );
     }
 }

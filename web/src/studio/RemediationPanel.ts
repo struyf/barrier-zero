@@ -258,6 +258,11 @@ export function renderRemediationPanelMarkup(opts: RemediationPanelRenderOptions
               <div class="remediation-meta-chips">
                 <span class="metric-pill">${res.latency_ms} ms</span>
                 ${
+                  res.patch_strategy === 'surgical_hunks'
+                    ? `<span class="metric-pill focus" title="Minimal verbatim search/replace hunks applied in Rust">Surgical Hunks${typeof res.edits_applied === 'number' ? ` · ${res.edits_applied} edits` : ''}</span>`
+                    : ''
+                }
+                ${
                   res.usage?.total_tokens
                     ? `<span class="metric-pill">${res.usage.total_tokens} tok</span>`
                     : ''
@@ -290,6 +295,14 @@ export function renderRemediationPanelMarkup(opts: RemediationPanelRenderOptions
                 </button>
                 <button type="button" class="btn btn-sm btn-accent" id="download-html-btn">
                   Download .html
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="preview-pr-report-btn"
+                  title="Preview and copy the PR-ready Markdown accessibility audit report inline"
+                >
+                  Preview PR Report
                 </button>
                 <button
                   type="button"

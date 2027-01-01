@@ -23,6 +23,7 @@ export interface LiveCaptionBannerOptions {
   slot: StageSlot;
   speakerLabel: string;
   voice: string;
+  durationSec?: number | null;
   transcript: string;
 }
 
@@ -38,6 +39,11 @@ function escapeHtml(raw: string): string {
 function formatAudioKb(bytes: number | null): string {
   if (bytes === null || bytes <= 0) return '—';
   return `${(bytes / 1024).toFixed(1)} KB WAV`;
+}
+
+function formatAudioDuration(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec <= 0) return '';
+  return `${sec.toFixed(1)}s`;
 }
 
 function cacheBadgeHtml(state: TtsSlotState): string {
@@ -123,6 +129,7 @@ function renderSlotCard(slot: StageSlot, state: TtsSlotState, hasMountedAfterPat
         <div class="tts-card-telemetry">
           ${cacheBadgeHtml(state)}
           ${state.latencyMs !== null ? `<span class="metric-pill">${state.latencyMs} ms</span>` : ''}
+          ${state.durationSec ? `<span class="metric-pill mono" title="Exact WAV audio duration">${escapeHtml(formatAudioDuration(state.durationSec))}</span>` : ''}
           ${state.byteLength !== null ? `<span class="metric-pill">${escapeHtml(formatAudioKb(state.byteLength))}</span>` : ''}
         </div>
       </div>
@@ -207,6 +214,7 @@ export function renderLiveCaptionBannerMarkup(opts: LiveCaptionBannerOptions): s
           ${statusPill}
           <strong class="live-caption-who">${escapeHtml(opts.speakerLabel)}</strong>
           <span class="metric-pill mono">Voice: ${escapeHtml(opts.voice)}</span>
+          ${!opts.loading && opts.durationSec ? `<span class="metric-pill mono" id="live-caption-duration" title="Exact WAV duration">${escapeHtml(formatAudioDuration(opts.durationSec))}</span>` : ''}
           ${
             !opts.loading
               ? `<div class="tts-wave" aria-hidden="true"><span></span><span></span><span></span><span></span></div>`

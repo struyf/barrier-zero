@@ -391,6 +391,7 @@ export interface TtsSynthesisResult {
   chars: number;
   latencyMs: number;
   byteLength: number;
+  durationSec?: number | null;
   cacheKeyPrefix: string | null;
   transcript: string;
 }
@@ -422,6 +423,7 @@ export interface TtsSlotState {
   cacheStatus: TtsCacheStatus | null;
   latencyMs: number | null;
   byteLength: number | null;
+  durationSec?: number | null;
   chars: number;
   cacheKeyPrefix: string | null;
   error: string | null;
@@ -454,6 +456,8 @@ export interface RemediateResponse {
   fixes_applied: string[];
   unified_diff: string;
   diff_stats?: DiffStats;
+  patch_strategy?: string | null;
+  edits_applied?: number | null;
   usage: PersonaTokenUsage;
 }
 

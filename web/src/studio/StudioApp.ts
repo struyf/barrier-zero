@@ -349,6 +349,8 @@ export class StudioApp {
   };
   private fetchingUrl = false;
   private drawerOpen = false;
+  private prReportModalOpen = false;
+  private prReportMarkdown = '';
   private triageSlot: StageSlot = 'before';
   private decisionModelName = 'gemini-decision-2';
   private reasoningModelName = 'gemini-helium';
@@ -1757,6 +1759,11 @@ export class StudioApp {
   }
 
   private handleGlobalKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.prReportModalOpen) {
+      event.preventDefault();
+      this.closePrReportPreview();
+      return;
+    }
     if (event.key === 'Escape' && this.drawerOpen) {
       event.preventDefault();
       this.closeCustomDrawer();
@@ -2042,6 +2049,38 @@ export class StudioApp {
             <div class="drawer-footer">
               <button type="button" class="btn" id="apply-after-html-btn">Apply to After Stage</button>
               <button type="button" class="btn btn-accent" id="apply-before-html-btn">Apply to Before Stage</button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          id="pr-report-drawer"
+          class="drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pr-report-drawer-title"
+          hidden
+        >
+          <div class="drawer-panel">
+            <div class="drawer-header">
+              <div>
+                <h2 id="pr-report-drawer-title" class="drawer-title">PR Accessibility Audit Report (.md)</h2>
+                <div class="drawer-subtitle">Ready to paste into a GitHub Pull Request description with rubric deltas, persona proof, and unified diff.</div>
+              </div>
+              <button type="button" class="btn btn-sm" id="close-pr-report-drawer-btn" aria-label="Close PR report preview">Close</button>
+            </div>
+            <div class="drawer-body">
+              <textarea
+                id="pr-report-preview-textarea"
+                class="code-textarea"
+                readonly
+                spellcheck="false"
+                aria-label="PR accessibility audit Markdown preview"
+              ></textarea>
+            </div>
+            <div class="drawer-footer">
+              <button type="button" class="btn" id="copy-pr-report-btn">Copy Markdown</button>
+              <button type="button" class="btn btn-accent" id="download-pr-report-modal-btn">Download .md</button>
             </div>
           </div>
         </div>
@@ -2602,6 +2641,22 @@ export class StudioApp {
 
     this.mustQuery<HTMLButtonElement>('#close-custom-drawer-btn').addEventListener('click', () => {
       this.closeCustomDrawer();
+    });
+
+    const prDrawer = this.root.querySelector<HTMLElement>('#pr-report-drawer');
+    prDrawer?.addEventListener('click', (e) => {
+      if (e.target === prDrawer) {
+        this.closePrReportPreview();
+      }
+    });
+    this.root.querySelector<HTMLButtonElement>('#close-pr-report-drawer-btn')?.addEventListener('click', () => {
+      this.closePrReportPreview();
+    });
+    this.root.querySelector<HTMLButtonElement>('#copy-pr-report-btn')?.addEventListener('click', () => {
+      void this.copyPrReportMarkdown();
+    });
+    this.root.querySelector<HTMLButtonElement>('#download-pr-report-modal-btn')?.addEventListener('click', () => {
+      this.exportPrAuditReport();
     });
 
     const htmlArea = this.mustQuery<HTMLTextAreaElement>('#custom-html-textarea');
@@ -3629,6 +3684,7 @@ export class StudioApp {
             cacheStatus: result.cacheStatus,
             latencyMs: result.latencyMs,
             byteLength: result.byteLength,
+            durationSec: result.durationSec ?? null,
             chars: result.chars,
             cacheKeyPrefix: result.cacheKeyPrefix,
             error: current.status === 'error' ? null : current.error,
@@ -3852,6 +3908,7 @@ export class StudioApp {
         cacheStatus: result.cacheStatus,
         latencyMs: result.latencyMs,
         byteLength: result.byteLength,
+        durationSec: result.durationSec ?? null,
         chars: result.chars,
         cacheKeyPrefix: result.cacheKeyPrefix,
         error: null,
@@ -3917,8 +3974,24 @@ export class StudioApp {
       player.src = audioUrl;
       player.currentTime = 0;
 
+      player.onloadedmetadata = () => {
+        if (
+          player &&
+          Number.isFinite(player.duration) &&
+          player.duration > 0 &&
+          !this.ttsState[slot].durationSec
+        ) {
+          this.ttsState[slot] = {
+            ...this.ttsState[slot],
+            durationSec: Math.round(player.duration * 100) / 100,
+          };
+          this.renderTtsPanel();
+        }
+      };
+
       const finish = (completed: boolean) => {
         if (player) {
+          player.onloadedmetadata = null;
           player.onended = null;
           player.onerror = null;
         }
@@ -4181,6 +4254,7 @@ export class StudioApp {
         slot: 'before',
         speakerLabel: 'Blind User Screen Reader · Before (Broken Page)',
         voice: this.ttsState.before.voice || this.selectedTtsVoice,
+        durationSec: this.ttsState.before.durationSec ?? null,
         transcript: this.ttsState.before.transcript,
       });
     } else if (afterActive) {
@@ -4190,6 +4264,7 @@ export class StudioApp {
         slot: 'after',
         speakerLabel: 'Blind User Screen Reader · After (Repaired Page)',
         voice: this.ttsState.after.voice || this.selectedTtsVoice,
+        durationSec: this.ttsState.after.durationSec ?? null,
         transcript: this.ttsState.after.transcript,
       });
     } else if (stepActive && this.stepAudioStatus.transcript) {
@@ -4367,6 +4442,10 @@ export class StudioApp {
       this.announce(`Downloaded ${filename}`);
     });
 
+    host.querySelector<HTMLButtonElement>('#preview-pr-report-btn')?.addEventListener('click', () => {
+      this.openPrReportPreview();
+    });
+
     host.querySelector<HTMLButtonElement>('#export-pr-report-btn')?.addEventListener('click', () => {
       this.exportPrAuditReport();
     });
@@ -4376,12 +4455,12 @@ export class StudioApp {
     this.updateDrawerBadges();
   }
 
-  exportPrAuditReport(): string | null {
+  buildPrAuditReportText(): string | null {
     const result = this.remediationState.result;
     if (!result) return null;
 
     const personaProfile = PERSONA_PROFILES[this.selectedPersona];
-    const markdown = buildPrAuditReportMarkdown({
+    return buildPrAuditReportMarkdown({
       targetTitle: this.activeTarget.title,
       targetId: this.activeTarget.id,
       targetSource: this.activeTarget.source,
@@ -4402,6 +4481,51 @@ export class StudioApp {
       afterPersona: this.personaState.after,
       generatedAtIso: new Date().toISOString(),
     });
+  }
+
+  openPrReportPreview(): string | null {
+    const markdown = this.buildPrAuditReportText();
+    if (!markdown) return null;
+    this.prReportMarkdown = markdown;
+    const drawer = this.root.querySelector<HTMLElement>('#pr-report-drawer');
+    const textarea = this.root.querySelector<HTMLTextAreaElement>('#pr-report-preview-textarea');
+    const copyBtn = this.root.querySelector<HTMLButtonElement>('#copy-pr-report-btn');
+    if (textarea) textarea.value = markdown;
+    if (copyBtn) copyBtn.textContent = 'Copy Markdown';
+    if (drawer) {
+      drawer.hidden = false;
+      this.prReportModalOpen = true;
+      textarea?.focus();
+    }
+    this.announce('Opened PR accessibility audit report preview.');
+    return markdown;
+  }
+
+  closePrReportPreview(): void {
+    const drawer = this.root.querySelector<HTMLElement>('#pr-report-drawer');
+    if (drawer) drawer.hidden = true;
+    this.prReportModalOpen = false;
+    this.root.querySelector<HTMLButtonElement>('#preview-pr-report-btn')?.focus();
+  }
+
+  async copyPrReportMarkdown(): Promise<void> {
+    const markdown = this.prReportMarkdown || this.buildPrAuditReportText();
+    if (!markdown) return;
+    const copyBtn = this.root.querySelector<HTMLButtonElement>('#copy-pr-report-btn');
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(markdown);
+      }
+      if (copyBtn) copyBtn.textContent = 'Copied Markdown ✓';
+      this.announce('Copied PR accessibility report Markdown to clipboard.');
+    } catch {
+      if (copyBtn) copyBtn.textContent = 'Copy failed — use Download .md';
+    }
+  }
+
+  exportPrAuditReport(): string | null {
+    const markdown = this.buildPrAuditReportText();
+    if (!markdown) return null;
 
     const slugSource =
       this.activeTarget.source === 'showcase'

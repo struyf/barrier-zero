@@ -11,6 +11,7 @@ import {
   buildScreenReaderTranscript,
   capTtsTranscript,
   createInitialTtsSlotState,
+  parseWavDurationSeconds,
   requestScreenReaderTts,
 } from './ttsClient';
 
@@ -440,5 +441,42 @@ describe('ttsClient & TtsProofPanel', () => {
         transcript: 'Hidden',
       })
     ).toBe('');
+  });
+
+  it('parses exact RIFF/WAVE duration and renders it in the Speaking Live banner', () => {
+    const dataBytes = 120000;
+    const buf = new ArrayBuffer(44 + dataBytes);
+    const v = new DataView(buf);
+    const writeStr = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    v.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, 24000, true);
+    v.setUint32(28, 48000, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    v.setUint32(40, dataBytes, true);
+
+    expect(parseWavDurationSeconds(buf)).toBe(2.5);
+    expect(parseWavDurationSeconds(new ArrayBuffer(16))).toBeNull();
+
+    const bannerHtml = renderLiveCaptionBannerMarkup({
+      active: true,
+      loading: false,
+      slot: 'before',
+      speakerLabel: 'Blind User · Before',
+      voice: 'Kore',
+      durationSec: 2.5,
+      transcript: 'Button, unlabeled.',
+    });
+    expect(bannerHtml).toContain('id="live-caption-duration"');
+    expect(bannerHtml).toContain('2.5s');
   });
 });
