@@ -862,4 +862,127 @@ describe('Deterministic Iframe DOM Physics & A11y Probe', () => {
 
     probe.destroy();
   });
+
+  it('dynamically docks blind-speech-box to bottom when focused node is in top 145px and uses compact max-width', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <header>
+        <button id="btn-ordinance" type="button" style="background:#1e3a5f;color:#ffffff;">Ordinance §44-B</button>
+      </header>
+      <main>
+        <button id="submit-relief-btn" type="button" style="background:#1d4ed8;color:#ffffff;">Submit Application</button>
+      </main>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 600, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 540, configurable: true });
+
+    const ordinanceBtn = doc.getElementById('btn-ordinance') as HTMLButtonElement;
+    const submitBtn = doc.getElementById('submit-relief-btn') as HTMLButtonElement;
+    mockRect(ordinanceBtn, { left: 360, top: 10, width: 120, height: 32 }); // y=10 < 145
+    mockRect(submitBtn, { left: 20, top: 260, width: 180, height: 46 }); // y=260 >= 145
+
+    const probe = createProbeInWindow(win, doc, {
+      showOverlays: false,
+      empathyLens: 'blind_curtain',
+    });
+
+    // Idle (no focused node) -> docked at top: 12px with compact max-width CSS
+    probe.runProbe();
+    const styleEl = doc.querySelector('style[data-bz-overlay="styles"]')!;
+    expect(styleEl.textContent).toContain('max-width:min(370px,calc(100% - 24px))');
+
+    const overlayRoot = doc.getElementById('bz-overlay-root')!;
+    const idleBox = overlayRoot.querySelector<HTMLElement>('[data-bz-overlay="blind-speech-box"]')!;
+    expect(idleBox.getAttribute('data-dock')).toBe('top');
+    expect(idleBox.style.top).toBe('12px');
+
+    // Focus top-header button (y=10 < 145) -> docks at bottom: 64px; top: auto
+    ordinanceBtn.focus();
+    probe.runProbe();
+    const bottomDockedBox = overlayRoot.querySelector<HTMLElement>(
+      '[data-bz-overlay="blind-speech-box"]'
+    )!;
+    expect(bottomDockedBox.getAttribute('data-dock')).toBe('bottom');
+    expect(bottomDockedBox.style.bottom).toBe('64px');
+    expect(bottomDockedBox.style.top).toBe('auto');
+
+    // Focus lower button (y=260 >= 145) -> returns to top: 12px
+    submitBtn.focus();
+    probe.runProbe();
+    const topDockedBox = overlayRoot.querySelector<HTMLElement>(
+      '[data-bz-overlay="blind-speech-box"]'
+    )!;
+    expect(topDockedBox.getAttribute('data-dock')).toBe('top');
+    expect(topDockedBox.style.top).toBe('12px');
+
+    probe.destroy();
+  });
+
+  it('requires at least 2 distinct jargon terms for BUREAUCRATIC JARGON and skips date/time/counter/ward & duplicate words in i18n expansion', () => {
+    const html = `<!doctype html><html><body style="background:#ffffff;color:#0f172a;">
+      <main>
+        <p id="dense-jargon" style="background:#ffffff;color:#0f172a;">
+          Contingent SLA-Tier-2 coverage reassignments require bilateral shift-swap concurrence and remunerated differential ratification prior to roster lock-in.
+        </p>
+        <p id="sidebar-note" style="background:#ffffff;color:#0f172a;">
+          Approved swaps update both staff schedules and payroll differentials automatically once confirmed by dispatch.
+        </p>
+        <span id="step-availability">Availability</span>
+        <span id="step-confirm">Confirm Swap</span>
+        <strong id="cutoff-time">Friday 18:00</strong>
+        <strong id="ward-counter">1 (Ward B)</strong>
+        <strong id="hours-cap">48h weekly max</strong>
+        <strong id="hours-ratio">32h / 40h</strong>
+        <strong id="shift-slot">Sat 14:00–22:00</strong>
+      </main>
+    </body></html>`;
+
+    const dom = new JSDOM(html, { pretendToBeVisual: true });
+    const win = dom.window as unknown as Window;
+    const doc = dom.window.document;
+    Object.defineProperty(win, 'innerWidth', { value: 640, configurable: true });
+    Object.defineProperty(win, 'innerHeight', { value: 600, configurable: true });
+
+    const denseJargon = doc.getElementById('dense-jargon')!;
+    const sidebarNote = doc.getElementById('sidebar-note')!;
+    mockRect(denseJargon, { left: 16, top: 60, width: 380, height: 64 });
+    mockRect(sidebarNote, { left: 410, top: 60, width: 210, height: 64 });
+
+    const probe = createProbeInWindow(win, doc, {
+      viewportMode: 'i18n_expand_35',
+      showOverlays: false,
+      empathyLens: 'cognitive_friction',
+    });
+    probe.runProbe();
+
+    // Date/time/counter/ward strings are left untouched in +35% i18n mode
+    expect(doc.getElementById('cutoff-time')!.textContent).toBe('Friday 18:00');
+    expect(doc.getElementById('ward-counter')!.textContent).toBe('1 (Ward B)');
+    expect(doc.getElementById('hours-cap')!.textContent).toBe('48h weekly max');
+    expect(doc.getElementById('hours-ratio')!.textContent).toBe('32h / 40h');
+    expect(doc.getElementById('shift-slot')!.textContent).toBe('Sat 14:00–22:00');
+
+    // Never appends a word already present in the text (no "Availability · availability")
+    const expandedAvail = doc.getElementById('step-availability')!.textContent!;
+    expect(expandedAvail.toLowerCase()).not.toContain('availability · availability');
+    expect(expandedAvail.match(/availability/gi)?.length).toBe(1);
+    expect(expandedAvail.length).toBeGreaterThanOrEqual(Math.ceil('Availability'.length * 1.35));
+
+    const expandedConfirm = doc.getElementById('step-confirm')!.textContent!;
+    expect(expandedConfirm.toLowerCase()).not.toContain('confirmation');
+
+    // Only the dense bureaucratic jargon paragraph (>= 2 distinct jargon terms) gets flagged,
+    // NOT the sidebar helper note containing only "differentials" (even after +35% i18n expansion)
+    const overlayRoot = doc.getElementById('bz-overlay-root')!;
+    const jargonBoxes = Array.from(
+      overlayRoot.querySelectorAll('[data-bz-overlay="cognitive-box"]')
+    ).filter((el) => el.getAttribute('data-friction-kind') === 'jargon');
+    expect(jargonBoxes).toHaveLength(1);
+    expect(jargonBoxes[0].getAttribute('style')).toContain('left: 13px'); // denseJargon (x=16 -> 16-3=13)
+
+    probe.destroy();
+  });
 });

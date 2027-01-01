@@ -1488,4 +1488,237 @@ describe('Quick-Demo Closed-Loop Orchestrator & Panel', () => {
       dom.window.close();
     }
   });
+
+  it('silently pre-warms Before and After TTS in background after demo completion for 0-ms instant playback and aborts cleanly on target switch', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    });
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    const prevAudio = globalThis.Audio;
+    const prevCreateObjectUrl = URL.createObjectURL;
+    const prevRevokeObjectUrl = URL.revokeObjectURL;
+
+    globalThis.window = dom.window as unknown as Window & typeof globalThis;
+    globalThis.document = dom.window.document;
+
+    const audioMockInstances: Array<{
+      play: ReturnType<typeof vi.fn>;
+      pause: ReturnType<typeof vi.fn>;
+      onended: (() => void) | null;
+      onerror: (() => void) | null;
+      src: string;
+      currentTime: number;
+    }> = [];
+    class MockAudio {
+      src = '';
+      currentTime = 0;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      play = vi.fn(() => Promise.resolve());
+      pause = vi.fn();
+      constructor() {
+        audioMockInstances.push(this);
+      }
+    }
+    globalThis.Audio = MockAudio as unknown as typeof Audio;
+    let urlSeq = 0;
+    URL.createObjectURL = vi.fn(() => `blob:http://localhost/prewarm-wav-${++urlSeq}`);
+    URL.revokeObjectURL = vi.fn();
+
+    const fakeWav = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+    ]);
+    const ttsSignals: AbortSignal[] = [];
+    const pendingTtsResolvers: Array<(resp: Response) => void> = [];
+    let ttsFetchCount = 0;
+    let triageCalls = 0;
+
+    try {
+      const root = dom.window.document.getElementById('root')!;
+      const app = new StudioApp(root);
+      (app as unknown as { renderShell: () => void }).renderShell();
+      (app as unknown as { wireControls: () => void }).wireControls();
+
+      const beforeBridge = (
+        app as unknown as {
+          beforeBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            runProbe: () => Promise<ProbeSnapshot>;
+            mountHtml: (html: string, mode: string, showOverlays: boolean) => Promise<ProbeSnapshot>;
+          };
+        }
+      ).beforeBridge;
+      const afterBridge = (
+        app as unknown as {
+          afterBridge: {
+            lastSnapshot: ProbeSnapshot | null;
+            mountHtml: (html: string, mode: string, showOverlays: boolean) => Promise<ProbeSnapshot>;
+          };
+        }
+      ).afterBridge;
+
+      beforeBridge.lastSnapshot = BEFORE_SNAP;
+      vi.spyOn(beforeBridge, 'runProbe').mockResolvedValue(BEFORE_SNAP);
+      vi.spyOn(beforeBridge, 'mountHtml').mockResolvedValue(BEFORE_SNAP);
+      vi.spyOn(afterBridge, 'mountHtml').mockImplementation(async (_html, _mode) => {
+        afterBridge.lastSnapshot = AFTER_SNAP;
+        return AFTER_SNAP;
+      });
+
+      globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/triage')) {
+          triageCalls += 1;
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => (triageCalls === 1 ? BEFORE_TRIAGE : AFTER_TRIAGE),
+          } as unknown as Response);
+        }
+        if (url.endsWith('/api/remediate')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => SAMPLE_REMEDIATION,
+          } as unknown as Response);
+        }
+        if (url.endsWith('/api/persona/step')) {
+          const isBefore = triageCalls === 1;
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              interaction_id: isBefore ? 'v1_b1' : 'v1_a1',
+              model: 'gemini-helium',
+              latency_ms: 80,
+              action: isBefore ? 'BLOCKED' : 'GOAL_REACHED',
+              target_node_id: null,
+              persona_thought: isBefore ? 'Trapped in modal.' : 'Completed cleanly.',
+              spoken_screen_reader: isBefore
+                ? 'Unlabeled button, focus trapped.'
+                : 'Submit Application, confirmation received.',
+              barrier_summary: isBefore ? 'Modal traps focus.' : null,
+              usage: {
+                total_tokens: 100,
+                total_input_tokens: 75,
+                total_cached_tokens: 0,
+                total_output_tokens: 25,
+                total_thought_tokens: 0,
+              },
+            }),
+          } as unknown as Response);
+        }
+        if (url.endsWith('/api/tts')) {
+          ttsFetchCount += 1;
+          if (init?.signal) {
+            ttsSignals.push(init.signal);
+          }
+          return new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true }
+            );
+            pendingTtsResolvers.push(resolve);
+          });
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${url}`));
+      }) as unknown as typeof fetch;
+
+      // 1. Run demo — MUST complete immediately without waiting for pending /api/tts pre-warm
+      const finalDemo = await app.runFullClosedLoopDemo();
+      expect(finalDemo.phase).toBe('completed');
+      expect(ttsFetchCount).toBe(2); // silent background pre-warm fired for before & after
+      expect(app.getTtsState('before').status).toBe('idle');
+      expect(app.getTtsState('after').status).toBe('idle');
+      expect(root.querySelector('#live-caption-banner')).toBeNull();
+      expect(root.querySelector('#demo-hear-before-btn')?.textContent).toContain(
+        'Hear Blind User (Before)'
+      );
+      expect(root.querySelector('#demo-hear-after-btn')?.textContent).toContain(
+        'Hear Blind User (After)'
+      );
+
+      // 2. Resolve both background pre-warm responses
+      for (const resolve of pendingTtsResolvers.splice(0)) {
+        resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            'content-type': 'audio/wav',
+            'x-tts-cache': 'MISS',
+            'x-tts-voice': 'Kore',
+            'x-tts-chars': '40',
+            'x-tts-key': 'prewarmkey123456',
+          }),
+          arrayBuffer: async () => fakeWav.buffer,
+        } as unknown as Response);
+      }
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(app.getTtsState('before').status).toBe('ready');
+      expect(app.getTtsState('before').audioUrl).toContain('blob:http://localhost/prewarm-wav-');
+      expect(app.getTtsState('after').status).toBe('ready');
+      expect(app.getTtsState('after').audioUrl).toContain('blob:http://localhost/prewarm-wav-');
+
+      // 3. Clicking Hear Blind User (Before) plays instantaneously in 0 ms with ZERO extra /api/tts fetch and NO loading spinner
+      root.querySelector<HTMLButtonElement>('#demo-hear-before-btn')!.click();
+      expect(ttsFetchCount).toBe(2);
+      expect(app.getTtsState('before').status).toBe('playing');
+      expect(root.querySelector('#live-caption-banner')?.classList.contains('is-playing')).toBe(
+        true
+      );
+      expect(audioMockInstances).toHaveLength(1);
+      expect(audioMockInstances[0].play).toHaveBeenCalledTimes(1);
+
+      // Clicking Hear Blind User (After) also plays instantaneously in 0 ms with ZERO extra /api/tts fetch
+      root.querySelector<HTMLButtonElement>('#demo-hear-after-btn')!.click();
+      expect(ttsFetchCount).toBe(2);
+      expect(app.getTtsState('after').status).toBe('playing');
+      expect(audioMockInstances).toHaveLength(2);
+      expect(audioMockInstances[1].play).toHaveBeenCalledTimes(1);
+
+      // 4. Verify target switch cleanly aborts any in-flight background pre-warm
+      (app as unknown as { targets: Array<Record<string, unknown>> }).targets = [
+        {
+          id: 'transit-kiosk',
+          title: 'Regional Rail & Bus Pass Kiosk',
+          category: 'Public Transit',
+          default_persona: 'arthur',
+          user_goal: 'Confirm pass',
+          naive_linter_score: 98,
+          html: '<!doctype html><html><body><h1>Transit</h1></body></html>',
+        },
+      ];
+      // Trigger another prewarm with cleared URLs to simulate in-flight prewarm at target switch time
+      app.stopAllTts();
+      (app as unknown as { ttsState: { before: { audioUrl: string | null }; after: { audioUrl: string | null } } }).ttsState.before.audioUrl = null;
+      (app as unknown as { ttsState: { before: { audioUrl: string | null }; after: { audioUrl: string | null } } }).ttsState.after.audioUrl = null;
+      const activeRunToken = (app as unknown as { runToken: number }).runToken;
+      void (
+        app as unknown as { prewarmTtsInBackground: (t: number) => Promise<void> }
+      ).prewarmTtsInBackground(activeRunToken);
+      expect(ttsFetchCount).toBe(4);
+      const latestSignals = ttsSignals.slice(-2);
+      expect(latestSignals.every((s) => !s.aborted)).toBe(true);
+
+      await app.selectTargetById('transit-kiosk');
+      expect(latestSignals.every((s) => s.aborted)).toBe(true);
+
+      app.destroy();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      globalThis.fetch = prevFetch;
+      globalThis.Audio = prevAudio;
+      URL.createObjectURL = prevCreateObjectUrl;
+      URL.revokeObjectURL = prevRevokeObjectUrl;
+      dom.window.close();
+    }
+  });
 });

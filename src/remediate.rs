@@ -482,7 +482,9 @@ pub fn build_remediation_interaction_request(
     req: &RemediateRequest,
     clean_original_html: &str,
 ) -> CreateInteractionRequest {
-    let thinking_level = if selection.escalated { "medium" } else { "low" };
+    // Keep standard and auto-escalated gemini-4-neon runs fast with low thinking;
+    // reserve medium thinking strictly for explicit deep_repair: true requests.
+    let thinking_level = if req.deep_repair { "medium" } else { "low" };
 
     CreateInteractionRequest {
         model: selection.model_used.clone(),
@@ -1712,6 +1714,64 @@ mod tests {
         let forced = select_remediation_model("gemini-helium", "gemini-4-neon", true, None);
         assert!(forced.escalated);
         assert_eq!(forced.model_used, "gemini-4-neon");
+    }
+
+    #[test]
+    fn sets_thinking_level_low_for_standard_and_auto_escalated_and_medium_only_for_deep_repair() {
+        let base_req = RemediateRequest {
+            original_html: "<!doctype html><html><body><button>Go</button></body></html>"
+                .to_string(),
+            target_title: "Civic Portal".to_string(),
+            user_goal: "Submit form".to_string(),
+            persona_id: Some(PersonaId::Maya),
+            deep_repair: false,
+            probe: ProbeSnapshot::default(),
+            triage_summary: None,
+            failed_trace: vec![],
+        };
+
+        let standard_sel = ModelSelection {
+            model_used: "gemini-helium".to_string(),
+            escalated: false,
+            escalation_reason: None,
+        };
+        let standard_built =
+            build_remediation_interaction_request(&standard_sel, &base_req, &base_req.original_html);
+        assert_eq!(
+            standard_built.generation_config.as_ref().unwrap()["thinking_level"],
+            "low"
+        );
+
+        let auto_escalated_sel = ModelSelection {
+            model_used: "gemini-4-neon".to_string(),
+            escalated: true,
+            escalation_reason: Some("Compound barrier".to_string()),
+        };
+        let auto_escalated_built = build_remediation_interaction_request(
+            &auto_escalated_sel,
+            &base_req,
+            &base_req.original_html,
+        );
+        assert_eq!(auto_escalated_built.model, "gemini-4-neon");
+        assert_eq!(
+            auto_escalated_built.generation_config.as_ref().unwrap()["thinking_level"],
+            "low"
+        );
+
+        let deep_req = RemediateRequest {
+            deep_repair: true,
+            ..base_req
+        };
+        let deep_built = build_remediation_interaction_request(
+            &auto_escalated_sel,
+            &deep_req,
+            &deep_req.original_html,
+        );
+        assert_eq!(deep_built.model, "gemini-4-neon");
+        assert_eq!(
+            deep_built.generation_config.as_ref().unwrap()["thinking_level"],
+            "medium"
+        );
     }
 
     #[test]

@@ -165,6 +165,7 @@ pub fn persona_system_instruction(persona: PersonaId) -> String {
              NEVER use CLICK_ID on any element with focus=false (keyboard_unreachable), OCCLUDED, or an empty accessible_name — expose real keyboard barriers via TAB/SHIFT_TAB/ENTER/SPACE/ESCAPE. \
              However, when KEY_NODES confirms a control is genuinely keyboard-focusable (focus=true), clearly labeled (non-empty name), and not OCCLUDED or CLIP_X, you MAY use CLICK_ID on its exact node_id (simulating screen-reader quick-navigation / Elements List) so you can reach and verify dialogs and submit buttons efficiently within the step budget. \
              If an element has an empty accessible_name, announce it realistically in spoken_screen_reader as 'unlabeled button' or 'unlabeled control'. \
+             When TAB focuses an unlabeled icon button that appears to be the help or dialog trigger required by the user goal (for example, an unlabeled '?' help button in the header), DO NOT conclude BLOCKED immediately on the missing label alone — press ENTER once to test whether activating it opens an inescapable modal dialog; if a modal opens, press ESCAPE once to test dismissal before concluding BLOCKED so any modal focus trap (modal_trap_detected=true) is reliably exposed. \
              If a modal opens and pressing ESCAPE fails or TAB loops inside the modal without an accessible close control (modal_trap_detected=true), report action='BLOCKED' with a clear barrier_summary. \
              If a primary required control is marked keyboard_unreachable (focusable=false) and cannot be reached by TAB, report action='BLOCKED' once confirmed."
         }
@@ -763,5 +764,14 @@ mod tests {
         assert!(prompt.contains("200% zoom"));
         assert!(prompt.contains("DO NOT bypass broken controls to report GOAL_REACHED"));
         assert!(prompt.contains("action='BLOCKED'"));
+    }
+
+    #[test]
+    fn maya_instruction_tests_unlabeled_help_trigger_with_enter_before_concluding_blocked() {
+        let prompt = persona_system_instruction(PersonaId::Maya);
+        assert!(prompt.contains("unlabeled icon button"));
+        assert!(prompt.contains("press ENTER once"));
+        assert!(prompt.contains("modal_trap_detected=true"));
+        assert!(prompt.contains("press ESCAPE once"));
     }
 }

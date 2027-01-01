@@ -26,6 +26,7 @@ import {
   DEFAULT_TTS_VOICE,
   TtsApiError,
   buildScreenReaderTranscript,
+  capTtsTranscript,
   createInitialTtsSlotState,
   isAwaitingRemediationSnapshot,
   requestScreenReaderTts,
@@ -74,6 +75,7 @@ import type {
   TriageResponse,
   TriageSlotState,
   TtsSlotState,
+  TtsSynthesisResult,
   ViewportMode,
 } from '../types/contracts';
 
@@ -375,6 +377,14 @@ export class StudioApp {
   private selectedTtsVoice = DEFAULT_TTS_VOICE;
   private ttsComparing = false;
   private ttsAbortController: AbortController | null = null;
+  private ttsPrewarmAbortController: AbortController | null = null;
+  private ttsPrewarmInflight: Record<
+    StageSlot,
+    { transcript: string; voice: string; promise: Promise<TtsSynthesisResult | null> } | null
+  > = {
+    before: null,
+    after: null,
+  };
   private ttsState: Record<StageSlot, TtsSlotState> = {
     before: createInitialTtsSlotState(DEFAULT_TTS_VOICE),
     after: createInitialTtsSlotState(DEFAULT_TTS_VOICE),
@@ -627,6 +637,7 @@ export class StudioApp {
   cancelActiveRuns(): void {
     this.runToken += 1;
     this.empathyLensAutoActivated = false;
+    this.abortTtsPrewarm();
     if (this.quickDemoAbortController) {
       this.quickDemoAbortController.abort();
       this.quickDemoAbortController = null;
@@ -763,7 +774,7 @@ export class StudioApp {
           }
           const session = await this.runPersona('before', {
             resetBeforeRun: true,
-            stepDelayMs: 300,
+            stepDelayMs: 120,
             externalSignal: sig,
           });
           if (this.empathyLensAutoActivated && this.empathyLensActive) {
@@ -871,6 +882,9 @@ export class StudioApp {
           );
           this.renderInspector();
           this.announce(finalState.proofHeadline ?? 'Closed-loop demo completed.');
+          if (this.hasMountedAfterPatch()) {
+            void this.prewarmTtsInBackground(token);
+          }
         } else if (finalState.phase === 'error' && finalState.errorNotice) {
           this.announce(`Demo halted: ${finalState.errorNotice.title}`);
         }
@@ -1083,7 +1097,7 @@ export class StudioApp {
 
     await this.runPersona('after', {
       resetBeforeRun: true,
-      stepDelayMs: 320,
+      stepDelayMs: 120,
       externalSignal: signal,
     });
     if (token !== this.runToken || signal.aborted) return;
@@ -3444,7 +3458,126 @@ export class StudioApp {
     }
   }
 
+  private abortTtsPrewarm(): void {
+    if (this.ttsPrewarmAbortController) {
+      this.ttsPrewarmAbortController.abort();
+      this.ttsPrewarmAbortController = null;
+    }
+    this.ttsPrewarmInflight = { before: null, after: null };
+  }
+
+  private prewarmTtsInBackground(expectedToken: number): Promise<void> {
+    this.abortTtsPrewarm();
+    if (expectedToken !== this.runToken || !this.hasMountedAfterPatch()) {
+      return Promise.resolve();
+    }
+
+    this.syncTtsTranscripts();
+    const voice = this.selectedTtsVoice;
+    const prewarmController = new AbortController();
+    this.ttsPrewarmAbortController = prewarmController;
+
+    const tasks = (['before', 'after'] as const).map((slot) => {
+      const capped = capTtsTranscript(this.ttsState[slot].transcript);
+      if (!capped) {
+        return Promise.resolve();
+      }
+      const existing = this.ttsState[slot];
+      if (
+        existing.audioUrl &&
+        existing.audioTranscript === capped &&
+        existing.audioVoice === voice
+      ) {
+        return Promise.resolve();
+      }
+
+      const promise: Promise<TtsSynthesisResult | null> = requestScreenReaderTts(
+        {
+          transcript: capped,
+          voice,
+        },
+        fetch,
+        prewarmController.signal
+      )
+        .then((result) => {
+          if (
+            expectedToken !== this.runToken ||
+            prewarmController.signal.aborted ||
+            this.selectedTtsVoice !== voice ||
+            capTtsTranscript(this.ttsState[slot].transcript) !== capped
+          ) {
+            if (
+              result.objectUrl &&
+              typeof URL !== 'undefined' &&
+              typeof URL.revokeObjectURL === 'function'
+            ) {
+              URL.revokeObjectURL(result.objectUrl);
+            }
+            return null;
+          }
+
+          const current = this.ttsState[slot];
+          if (
+            current.audioUrl &&
+            current.audioTranscript === capped &&
+            current.audioVoice === voice
+          ) {
+            if (
+              result.objectUrl &&
+              result.objectUrl !== current.audioUrl &&
+              typeof URL !== 'undefined' &&
+              typeof URL.revokeObjectURL === 'function'
+            ) {
+              URL.revokeObjectURL(result.objectUrl);
+            }
+            return result;
+          }
+
+          if (
+            current.audioUrl &&
+            current.audioUrl !== result.objectUrl &&
+            typeof URL !== 'undefined' &&
+            typeof URL.revokeObjectURL === 'function'
+          ) {
+            URL.revokeObjectURL(current.audioUrl);
+          }
+
+          this.ttsState[slot] = {
+            ...current,
+            status: current.status === 'idle' ? 'ready' : current.status,
+            audioUrl: result.objectUrl,
+            audioTranscript: result.transcript,
+            audioVoice: result.voice,
+            cacheStatus: result.cacheStatus,
+            latencyMs: result.latencyMs,
+            byteLength: result.byteLength,
+            chars: result.chars,
+            cacheKeyPrefix: result.cacheKeyPrefix,
+            error: current.status === 'error' ? null : current.error,
+          };
+          this.renderTtsPanel();
+          return result;
+        })
+        .catch(() => null)
+        .finally(() => {
+          if (this.ttsPrewarmInflight[slot]?.promise === promise) {
+            this.ttsPrewarmInflight[slot] = null;
+          }
+        });
+
+      this.ttsPrewarmInflight[slot] = { transcript: capped, voice, promise };
+      return promise.then(() => undefined);
+    });
+
+    return Promise.allSettled(tasks).then(() => {
+      if (this.ttsPrewarmAbortController === prewarmController) {
+        this.ttsPrewarmAbortController = null;
+      }
+    });
+  }
+
   private resetTtsState(): void {
+    this.abortTtsPrewarm();
     this.stopAllTts();
     this.revokeTtsUrls();
     this.ttsState = {
@@ -3538,7 +3671,8 @@ export class StudioApp {
 
     this.syncTtsTranscripts();
     const transcript = this.ttsState[slot].transcript.trim();
-    if (!transcript) {
+    const cappedTranscript = capTtsTranscript(transcript);
+    if (!cappedTranscript) {
       this.ttsState[slot] = {
         ...this.ttsState[slot],
         status: 'error',
@@ -3551,6 +3685,22 @@ export class StudioApp {
     const controller = new AbortController();
     this.ttsAbortController = controller;
 
+    // 0-ms instant playback when background pre-warm or prior synthesis already cached this exact WAV
+    const cachedSlot = this.ttsState[slot];
+    if (
+      cachedSlot.audioUrl &&
+      cachedSlot.audioTranscript === cappedTranscript &&
+      cachedSlot.audioVoice === this.selectedTtsVoice
+    ) {
+      try {
+        return await this.playAudioUrlForSlot(slot, cachedSlot.audioUrl, controller.signal);
+      } finally {
+        if (this.ttsAbortController === controller) {
+          this.ttsAbortController = null;
+        }
+      }
+    }
+
     this.ttsState[slot] = {
       ...this.ttsState[slot],
       status: 'loading',
@@ -3560,17 +3710,51 @@ export class StudioApp {
     this.announce(`Generating screen-reader audio for ${slot} stage…`);
 
     try {
-      const result = await requestScreenReaderTts(
-        {
-          transcript,
-          voice: this.selectedTtsVoice,
-        },
-        fetch,
-        controller.signal
-      );
+      const inflight = this.ttsPrewarmInflight[slot];
+      let result: TtsSynthesisResult | null = null;
+      if (
+        inflight &&
+        inflight.transcript === cappedTranscript &&
+        inflight.voice === this.selectedTtsVoice
+      ) {
+        result = await new Promise<TtsSynthesisResult | null>((resolve, reject) => {
+          const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          inflight.promise.then(
+            (res) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve(res);
+            },
+            () => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve(null);
+            }
+          );
+        });
+      }
+
+      if (!result) {
+        result = await requestScreenReaderTts(
+          {
+            transcript: cappedTranscript,
+            voice: this.selectedTtsVoice,
+          },
+          fetch,
+          controller.signal
+        );
+      }
 
       if (controller.signal.aborted) {
-        if (result.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        if (
+          result.objectUrl &&
+          result.objectUrl !== this.ttsState[slot].audioUrl &&
+          typeof URL !== 'undefined' &&
+          typeof URL.revokeObjectURL === 'function'
+        ) {
           URL.revokeObjectURL(result.objectUrl);
         }
         return false;
@@ -3971,6 +4155,7 @@ export class StudioApp {
     host.querySelector<HTMLSelectElement>('#tts-voice-select')?.addEventListener('change', (e) => {
       const sel = e.currentTarget as HTMLSelectElement;
       this.selectedTtsVoice = sel.value || DEFAULT_TTS_VOICE;
+      this.abortTtsPrewarm();
       this.syncTtsTranscripts();
       this.renderTtsPanel();
       this.announce(`Screen-reader voice set to ${this.selectedTtsVoice}`);

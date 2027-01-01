@@ -15,7 +15,7 @@
     let overlayRoot = null;
 
     const JARGON_TERM_RE =
-      /\b(pursuant|ordinance|domiciliary|antecedent|solvency|corroborated|arrears|instrumentation|provisional|disbursement|adjudication|attestation|dossier|bilateral|concurrence|remunerated|differential|ratification|contingent|reassignments|sla-tier|statutory|aforementioned|herein|hereof|forfeiture|indemnify|notwithstanding|affidavit|non-compliance|subparagraph|stipulated)\b/i;
+      /\b(pursuant|ordinance|domiciliary|antecedent|solvency|corroborated|arrears|instrumentation|provisional|disbursement|adjudication|attestation|dossier|bilateral|concurrence|remunerated|differentials?|ratification|contingent|reassignments|sla-tier|statutory|aforementioned|herein|hereof|forfeiture|indemnify|notwithstanding|affidavit|non-compliance|subparagraph|stipulated)\b/gi;
 
     function normalizeEmpathyLens(mode) {
       if (
@@ -736,6 +736,26 @@
 
     function isNumericOrCounterText(trimmed) {
       if (!trimmed || trimmed.length < 3) return true;
+      // Skip date/time strings (e.g. "Friday 18:00", "Sat 14:00–22:00", "Mon–Fri 08:30–17:00", "31 March 2027")
+      if (
+        /^(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day)?(?:\s*[–—-]\s*(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day)?)?\s+)\d{1,2}:\d{2}(?:\s*[–—-]\s*\d{1,2}:\d{2})?$/i.test(
+          trimmed
+        ) ||
+        /^\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{4}$/i.test(
+          trimmed
+        )
+      ) {
+        return true;
+      }
+      // Skip counter / ward / quota strings (e.g. "1 (Ward B)", "48h weekly max", "32h / 40h")
+      if (
+        /^\d+\s*\([A-Za-z0-9\s-]{1,18}\)$/.test(trimmed) ||
+        /^\d+(?:\.\d+)?\s*(?:h|hr|hrs|m|min|mins|d|days?|w|wk|wks)\b(?:\s+(?:weekly|daily|monthly|max|min|limit|cap|total)){1,3}$/i.test(
+          trimmed
+        )
+      ) {
+        return true;
+      }
       const withoutNumericTokens = trimmed
         .replace(
           /[#€$£¥%]?\s*\d+(?:[.,:/–—-]\d+)*(?:\s*(?:h|hr|hrs|m|min|s|sec|d|w|wk|px|dp|rem|em|kb|mb|%|€|\$|£|¥))?\b/gi,
@@ -749,6 +769,15 @@
       );
     }
 
+    function isExpansionWordAlreadyPresent(word, trimmedLower, existingWords) {
+      if (existingWords.has(word)) return true;
+      if (trimmedLower.indexOf(word) !== -1) return true;
+      if (word.length >= 6 && trimmedLower.indexOf(word.slice(0, 6)) !== -1) {
+        return true;
+      }
+      return false;
+    }
+
     function expandStringBy35Percent(str) {
       const trimmed = str.trim();
       if (isNumericOrCounterText(trimmed)) return str;
@@ -758,14 +787,47 @@
       const lead = leadMatch ? leadMatch[0] : '';
       const trail = trailMatch ? trailMatch[0] : '';
       const targetExtra = Math.max(5, Math.ceil(trimmed.length * 0.35));
-      const tokens = ['confirmation', 'preferences', 'availability', 'overview', 'schedule'];
-      let extra = '';
-      let idx = trimmed.length % tokens.length;
-      while (extra.length < targetExtra) {
-        const word = tokens[idx % tokens.length];
-        extra += (extra ? ' ' : ' · ') + word;
-        idx += 1;
+      const trimmedLower = trimmed.toLowerCase();
+      const existingWords = new Set(trimmedLower.match(/[a-z\u00C0-\u024F]+/g) || []);
+      const usedWords = new Set();
+      const primaryTokens = [
+        'overview',
+        'preferences',
+        'confirmation',
+        'schedule',
+        'availability',
+      ];
+      const secondaryTokens = [
+        'details',
+        'settings',
+        'summary',
+        'options',
+        'workflow',
+        'coverage',
+        'updates',
+        'status',
+        'review',
+        'guide',
+      ];
+      const orderedCandidates = [];
+      const startIdx = trimmed.length % primaryTokens.length;
+      for (let i = 0; i < primaryTokens.length; i += 1) {
+        orderedCandidates.push(primaryTokens[(startIdx + i) % primaryTokens.length]);
       }
+      for (let i = 0; i < secondaryTokens.length; i += 1) {
+        orderedCandidates.push(secondaryTokens[(startIdx + i) % secondaryTokens.length]);
+      }
+
+      let extra = '';
+      for (let i = 0; i < orderedCandidates.length && extra.length < targetExtra; i += 1) {
+        const word = orderedCandidates[i];
+        if (usedWords.has(word) || isExpansionWordAlreadyPresent(word, trimmedLower, existingWords)) {
+          continue;
+        }
+        usedWords.add(word);
+        extra += (extra ? ' ' : ' · ') + word;
+      }
+      if (!extra) return str;
       return lead + trimmed + extra + trail;
     }
 
@@ -1138,7 +1200,8 @@
           '[data-bz-overlay="ripple"]{position:fixed;border-radius:999px;border:2px solid #38bdf8;pointer-events:none;z-index:5;transform:translate(-50%,-50%) scale(0.4);opacity:0.95;animation:bzRipple 520ms ease-out forwards;}' +
           '[data-bz-overlay="blind-backdrop"]{position:fixed;inset:0;background:rgba(6,6,10,0.94);pointer-events:none;z-index:1;}' +
           '[data-bz-overlay="blind-spotlight"]{position:fixed;border-radius:8px;border:2.5px solid #fafafa;background:transparent;box-shadow:0 0 0 9999px rgba(6,6,10,0.92),0 0 0 4px rgba(250,250,250,0.22),0 0 28px rgba(250,250,250,0.42);transition:left 200ms cubic-bezier(.22,1,.36,1),top 200ms cubic-bezier(.22,1,.36,1),width 200ms cubic-bezier(.22,1,.36,1),height 200ms cubic-bezier(.22,1,.36,1);pointer-events:none;box-sizing:border-box;z-index:1;}' +
-          '[data-bz-overlay="blind-speech-box"]{position:fixed;top:12px;left:12px;max-width:min(450px,calc(100% - 116px));padding:11px 14px;border-radius:10px;background:#09090b;border:1.5px solid rgba(250,250,250,0.34);color:#fafafa;box-shadow:0 14px 36px rgba(0,0,0,0.78);pointer-events:none;z-index:6;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
+          '[data-bz-overlay="blind-speech-box"]{position:fixed;top:12px;left:12px;max-width:min(370px,calc(100% - 24px));padding:11px 14px;border-radius:10px;background:#09090b;border:1.5px solid rgba(250,250,250,0.34);color:#fafafa;box-shadow:0 14px 36px rgba(0,0,0,0.78);pointer-events:none;z-index:6;font-family:Inter,system-ui,-apple-system,sans-serif;}' +
+          '[data-bz-overlay="blind-speech-box"][data-dock="bottom"]{top:auto;bottom:64px;}' +
           '[data-bz-overlay="blind-speech-box"][data-unlabeled="true"]{border-color:rgba(244,63,94,0.88);box-shadow:0 14px 36px rgba(244,63,94,0.24);}' +
           '[data-bz-overlay="blind-speech-head"]{display:flex;align-items:center;gap:8px;margin-bottom:4px;font:700 10px/14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.06em;text-transform:uppercase;color:#a1a1aa;}' +
           '[data-bz-overlay="blind-speech-alert"]{padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.22);border:1px solid rgba(244,63,94,0.65);color:#fecdd3;font-size:9px;}' +
@@ -1179,10 +1242,13 @@
         return false;
       }
       const txt = node.visible_text;
-      if (JARGON_TERM_RE.test(txt)) return true;
-      if (txt.length >= 130) {
-        const longWords = txt.match(/\b[a-zA-Z]{11,}\b/g);
-        if (longWords && longWords.length >= 2) return true;
+      const matches = txt.match(JARGON_TERM_RE);
+      if (!matches) return false;
+      const distinct = new Set();
+      for (let i = 0; i < matches.length; i += 1) {
+        const canonical = matches[i].toLowerCase().replace(/s$/, '');
+        distinct.add(canonical);
+        if (distinct.size >= 2) return true;
       }
       return false;
     }
@@ -1304,9 +1370,23 @@
         }
 
         const speech = formatScreenReaderAnnouncement(activeNode);
+        const dockBottom = Boolean(
+          activeNode &&
+            activeNode.rect.width > 0 &&
+            activeNode.rect.height > 0 &&
+            activeNode.rect.y < 145
+        );
         const speechBox = doc.createElement('div');
         speechBox.setAttribute('data-bz-overlay', 'blind-speech-box');
         speechBox.setAttribute('data-state', activeNode ? 'focused' : 'idle');
+        speechBox.setAttribute('data-dock', dockBottom ? 'bottom' : 'top');
+        if (dockBottom) {
+          speechBox.style.top = 'auto';
+          speechBox.style.bottom = '64px';
+        } else {
+          speechBox.style.top = '12px';
+          speechBox.style.bottom = 'auto';
+        }
         if (speech.unlabeled) {
           speechBox.setAttribute('data-unlabeled', 'true');
         }
