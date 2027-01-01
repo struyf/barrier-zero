@@ -312,6 +312,57 @@ fn normalize_optional_string(raw: String) -> Option<String> {
     }
 }
 
+/// Truncates `text` to at most `max_chars` Unicode scalar values on a clean word boundary.
+/// - Preserves strings with `<= max_chars` characters verbatim.
+/// - Otherwise slices at the last whitespace boundary before `max_chars - 1` (falling back
+///   to `max_chars - 1` only for a single unbroken token), trims trailing punctuation and
+///   whitespace, and appends `…`.
+pub fn truncate_at_word_boundary(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let budget = max_chars - 1;
+    if budget == 0 {
+        return "…".to_string();
+    }
+
+    let Some((cut_byte_idx, next_char)) = text.char_indices().nth(budget) else {
+        return text.to_string();
+    };
+    let prefix = &text[..cut_byte_idx];
+
+    let candidate = if next_char.is_whitespace() {
+        prefix
+    } else if let Some(ws_idx) = prefix.rfind(char::is_whitespace) {
+        let before_ws = &prefix[..ws_idx];
+        if before_ws.trim().is_empty() {
+            prefix
+        } else {
+            before_ws
+        }
+    } else {
+        prefix
+    };
+
+    let cleaned = candidate.trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | ';' | ':' | '.' | '!' | '?' | '-' | '–' | '—' | '(' | '[' | '{' | '/' | '·'
+            )
+    });
+    let stem = if cleaned.is_empty() {
+        prefix.trim_end()
+    } else {
+        cleaned
+    };
+
+    format!("{stem}…")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedPersonaDecision {
     pub action: PersonaAction,
@@ -340,7 +391,7 @@ pub fn parse_persona_model_output(raw_text: &str) -> Result<ParsedPersonaDecisio
         if t.is_empty() {
             "Inspecting current interactive controls and viewport state.".to_string()
         } else {
-            t.chars().take(420).collect()
+            truncate_at_word_boundary(t, 420)
         }
     };
 
@@ -349,12 +400,12 @@ pub fn parse_persona_model_output(raw_text: &str) -> Result<ParsedPersonaDecisio
         if s.is_empty() {
             "No screen-reader announcement available.".to_string()
         } else {
-            s.chars().take(280).collect()
+            truncate_at_word_boundary(s, 280)
         }
     };
 
-    let barrier_summary =
-        normalize_optional_string(parsed.barrier_summary).map(|s| s.chars().take(360).collect());
+    let barrier_summary = normalize_optional_string(parsed.barrier_summary)
+        .map(|s| truncate_at_word_boundary(&s, 480));
 
     Ok(ParsedPersonaDecision {
         action: parsed.action,
@@ -788,5 +839,88 @@ mod tests {
         assert!(prompt.contains("DO NOT bypass broken switches with CLICK_ID to claim GOAL_REACHED"));
         assert!(prompt.contains("action='BLOCKED'"));
         assert!(prompt.contains("action='GOAL_REACHED'"));
+    }
+
+    #[test]
+    fn truncate_at_word_boundary_preserves_short_strings_and_never_cuts_mid_word() {
+        // Short and exact-length strings are preserved verbatim.
+        assert_eq!(
+            truncate_at_word_boundary("Short barrier summary.", 40),
+            "Short barrier summary."
+        );
+        assert_eq!(truncate_at_word_boundary("Exact10chr", 10), "Exact10chr");
+
+        // Cuts cleanly on whitespace rather than slicing mid-word ("help dia").
+        let text = "Cannot dismiss the modal help dialog because Escape is ignored.";
+        let cut = truncate_at_word_boundary(text, 34);
+        assert_eq!(cut, "Cannot dismiss the modal help…");
+        assert!(cut.chars().count() <= 34);
+        assert!(!cut.contains("dia"));
+
+        // Exact whitespace right at max_chars - 1 preserves the preceding full word.
+        assert_eq!(
+            truncate_at_word_boundary("Cannot close help dialog", 18),
+            "Cannot close help…"
+        );
+
+        // Strips trailing punctuation before appending ellipsis.
+        assert_eq!(
+            truncate_at_word_boundary("Unlabeled buttons, modal focus trap, and clipping.", 22),
+            "Unlabeled buttons…"
+        );
+
+        // Single unbroken token falls back to max_chars - 1 chars + ellipsis.
+        assert_eq!(
+            truncate_at_word_boundary("supercalifragilisticexpialidocious", 10),
+            "supercali…"
+        );
+
+        // Multi-byte UTF-8 characters never panic or split invalid boundaries.
+        let utf8 = truncate_at_word_boundary("Ordinance §44-B — €180 utility relief guidance", 24);
+        assert!(utf8.ends_with('…'));
+        assert!(utf8.chars().count() <= 24);
+
+        // End-to-end check on parse_persona_model_output:
+        // 420-char barrier_summary is preserved verbatim (above old 360 cap, below new 480 cap).
+        let medium_summary = format!(
+            "{} End of summary.",
+            "Keyboard focus is trapped inside the unlabeled help dialog. ".repeat(6)
+        );
+        assert!(medium_summary.chars().count() > 360);
+        assert!(medium_summary.chars().count() <= 480);
+
+        let raw_medium = serde_json::json!({
+            "action": "BLOCKED",
+            "target_node_id": "",
+            "persona_thought": "Trapped inside modal.",
+            "spoken_screen_reader": "Unlabeled button inside dialog.",
+            "barrier_summary": medium_summary
+        })
+        .to_string();
+        let parsed_medium = parse_persona_model_output(&raw_medium).expect("parse medium");
+        assert_eq!(
+            parsed_medium.barrier_summary.as_deref(),
+            Some(medium_summary.as_str())
+        );
+
+        // >480-char barrier_summary truncates cleanly on a word boundary with `…`.
+        let long_summary = format!(
+            "{}Final help dialog detail that exceeds the limit.",
+            "Keyboard focus is trapped inside the unlabeled help dialog. ".repeat(8)
+        );
+        assert!(long_summary.chars().count() > 480);
+        let raw_long = serde_json::json!({
+            "action": "BLOCKED",
+            "target_node_id": "",
+            "persona_thought": "Trapped inside modal.",
+            "spoken_screen_reader": "Unlabeled button inside dialog.",
+            "barrier_summary": long_summary
+        })
+        .to_string();
+        let parsed_long = parse_persona_model_output(&raw_long).expect("parse long");
+        let truncated = parsed_long.barrier_summary.expect("truncated summary");
+        assert!(truncated.ends_with('…'));
+        assert!(truncated.chars().count() <= 480);
+        assert!(!truncated.ends_with("dia…"));
     }
 }
